@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web Admin — Quản Lý Chi Tiêu</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Web Admin — Quản Lý Chi Tiêu</h1>
+        <p id="lastUpdated" class="subtitle">Đang tải dữ liệu từ SQLite...</p>
+      </div>
+      <div class="header-actions">
+        <span id="connectionStatus" class="status-badge">Đang kết nối...</span>
+        <button class="btn-primary" onclick="loadDashboard()">Làm mới</button>
+      </div>
+    </header>
+
+    <section class="summary-grid">
+      <div class="card">
+        <div class="card-label">Tổng Tài Khoản</div>
+        <div id="totalUsers" class="card-value">0</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Tài Khoản Premium</div>
+        <div id="premiumUsers" class="card-value premium-text">0</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Doanh Thu Premium</div>
+        <div id="gatewayRevenue" class="card-value income-text">0 đ</div>
+      </div>
+      <div class="card">
+        <div class="card-label">Giao Dịch Đã Đồng Bộ</div>
+        <div id="totalTransactions" class="card-value">0</div>
+      </div>
+    </section>
+
+    <section class="card section-gap">
+      <div class="card-header">
+        <h2>Quản Lý Tài Khoản Người Dùng</h2>
+        <input
+          type="text"
+          id="searchInput"
+          class="search-input"
+          placeholder="Tìm theo tên hoặc email..."
+          oninput="renderUsers()"
+        />
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Họ tên</th>
+              <th>Email</th>
+              <th>Gói</th>
+              <th>Số dư</th>
+              <th>Giao dịch</th>
+              <th>Cập nhật</th>
+              <th>Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="usersTableBody">
+            <tr><td colspan="8" class="empty-state">Đang tải dữ liệu...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="two-col">
+      <section class="card">
+        <div class="card-header">
+          <h2>Lịch Sử Thanh Toán Premium</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã GD</th>
+                <th>Người dùng</th>
+                <th>Cổng</th>
+                <th>Số tiền</th>
+                <th>Trạng thái</th>
+                <th>Thời gian</th>
+              </tr>
+            </thead>
+            <tbody id="paymentsTableBody">
+              <tr><td colspan="6" class="empty-state">Chưa có thanh toán nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2>Nhật Ký Đồng Bộ Gần Đây</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Người dùng</th>
+                <th>Số dư</th>
+                <th>Danh mục</th>
+                <th>Giao dịch</th>
+                <th>Thời gian</th>
+              </tr>
+            </thead>
+            <tbody id="syncLogsTableBody">
+              <tr><td colspan="5" class="empty-state">Chưa có lịch sử đồng bộ.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = window.location.port === "4000" ? "" : "http://localhost:4000";
+    let allUsers = [];
+
+    const statusEl = document.getElementById("connectionStatus");
+    const lastUpdatedEl = document.getElementById("lastUpdated");
+
+    function formatVND(num) {
+      return Math.round(Number(num) || 0).toLocaleString("vi-VN") + " đ";
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    async function loadDashboard() {
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/summary`);
+        if (!res.ok) throw new Error("API trả về lỗi");
+        const data = await res.json();
+
+        allUsers = data.users || [];
+        document.getElementById("totalUsers").textContent = data.totalUsers ?? allUsers.length;
+        document.getElementById("premiumUsers").textContent = data.premiumUsers ?? 0;
+        document.getElementById("gatewayRevenue").textContent = formatVND(data.gatewayRevenue);
+        document.getElementById("totalTransactions").textContent = data.totalTransactions ?? 0;
+
+        statusEl.textContent = "Backend SQLite: Đã kết nối";
+        statusEl.classList.add("online");
+        statusEl.classList.remove("offline");
+        lastUpdatedEl.textContent = "Cập nhật lúc: " + new Date().toLocaleTimeString("vi-VN");
+
+        renderUsers();
+        renderPayments(data.recentPayments || []);
+        renderSyncLogs(data.syncLogs || []);
+      } catch (err) {
+        statusEl.textContent = "Mất kết nối Backend (cổng 4000)";
+        statusEl.classList.remove("online");
+        statusEl.classList.add("offline");
+        lastUpdatedEl.textContent = "Hãy kiểm tra lại lệnh node server.js";
+      }
+    }
+
+    function renderUsers() {
+      const keyword = document.getElementById("searchInput").value.trim().toLowerCase();
+      const tbody = document.getElementById("usersTableBody");
+      const filtered = allUsers.filter(
+        (u) =>
+          (u.name || "").toLowerCase().includes(keyword) ||
+          (u.email || "").toLowerCase().includes(keyword)
+      );
+
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Không tìm thấy tài khoản nào.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((u) => {
+          const isPrem = Boolean(u.is_premium);
+          return `
+            <tr>
+              <td>#${u.id}</td>
+              <td><strong>${escapeHtml(u.name)}</strong></td>
+              <td>${escapeHtml(u.email)}</td>
+              <td>
+                <span class="badge ${isPrem ? "badge-premium" : "badge-free"}">
+                  ${isPrem ? "Premium" : "Miễn phí"}
+                </span>
+              </td>
+              <td>${formatVND(u.available_balance)}</td>
+              <td>${u.transaction_count ?? 0}</td>
+              <td>${escapeHtml(u.updated_at || "-")}</td>
+              <td>
+                <div class="actions">
+                  <button
+                    class="${isPrem ? "btn-muted" : "btn-warning"}"
+                    onclick="togglePremium(${u.id}, ${isPrem ? 0 : 1})"
+                  >
+                    ${isPrem ? "Hạ Miễn phí" : "Lên Premium"}
+                  </button>
+                  <button class="btn-delete" onclick="deleteUser(${u.id})">Xóa</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    function renderPayments(payments) {
+      const tbody = document.getElementById("paymentsTableBody");
+      if (!payments.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Chưa có thanh toán nào.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = payments
+        .map(
+          (p) => `
+          <tr>
+            <td>${escapeHtml(p.transaction_id)}</td>
+            <td>${escapeHtml(p.user_name)}</td>
+            <td><strong>${escapeHtml(p.gateway)}</strong></td>
+            <td class="amount-income">${formatVND(p.amount)}</td>
+            <td><span class="badge badge-success">${escapeHtml(p.status)}</span></td>
+            <td>${escapeHtml(p.created_at)}</td>
+          </tr>
+        `
+        )
+        .join("");
+    }
+
+    function renderSyncLogs(logs) {
+      const tbody = document.getElementById("syncLogsTableBody");
+      if (!logs.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state">Chưa có lịch sử đồng bộ.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = logs
+        .map(
+          (l) => `
+          <tr>
+            <td>${escapeHtml(l.user_name)}</td>
+            <td>${formatVND(l.available_balance)}</td>
+            <td>${l.category_count ?? 0}</td>
+            <td>${l.transaction_count ?? 0}</td>
+            <td>${escapeHtml(l.synced_at)}</td>
+          </tr>
+        `
+        )
+        .join("");
+    }
+
+    window.togglePremium = async function (userId, nextValue) {
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/users/${userId}/premium`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isPremium: Boolean(nextValue) }),
+        });
+        if (!res.ok) throw new Error("Cập nhật gói thất bại");
+        await loadDashboard();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+
+    window.deleteUser = async function (userId) {
+      const target = allUsers.find((u) => u.id === userId);
+      const label = target ? target.email : `#${userId}`;
+      if (!confirm(`Xóa tài khoản ${label} và toàn bộ dữ liệu liên quan?`)) return;
+
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/users/${userId}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) throw new Error("Xóa tài khoản thất bại");
+        await loadDashboard();
+      } catch (err) {
+        alert(err.message);
+      }
+    };
+
+    loadDashboard();
+  </script>
+</body>
+</html>

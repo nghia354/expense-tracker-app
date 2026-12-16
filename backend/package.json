@@ -1,0 +1,14 @@
+{
+  "name": "personal-finance-sqlite-backend",
+  "version": "1.0.0",
+  "description": "Backend API with SQLite for Personal Finance & Budget Planning",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^4.22.3",
+    "sqlite3": "^5.1.7"
+  }
+}
