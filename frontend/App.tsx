@@ -1,22 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { TouchableOpacity, View, StyleSheet, ActivityIndicator } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, TouchableOpacity, View, StyleSheet, ActivityIndicator } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons } from '@expo/vector-icons';
 
-import { initDatabase, restoreFromCloud } from './src/database/db';
+import {
+  hasUnsyncedData,
+  initDatabase,
+  markAllAsSynced,
+  registerDbChangeListener,
+  restoreFromCloud,
+} from './src/database/db';
 import { COLORS } from './src/theme/colors';
-import { fetchBackendState, SyncUser } from './src/services/syncService';
+import {
+  fetchBackendState,
+  syncCurrentUserInBackground,
+  SyncUser,
+  triggerAutoSync,
+  USER_STORAGE_KEY,
+} from './src/services/syncService';
 import LoginScreen from './src/screens/LoginScreen';
 import HomeScreen from './src/screens/HomeScreen';
 import AddTransactionScreen from './src/screens/AddTransactionScreen';
 import BudgetScreen from './src/screens/BudgetScreen';
 import StatsScreen from './src/screens/StatsScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
-
-const USER_STORAGE_KEY = '@expense_tracker_user';
 
 type RootTabParamList = {
   'Trang chủ': undefined;
@@ -64,55 +74,95 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<SyncUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
 
-  useEffect(() => {
-    const loadSavedUser = async () => {
-      try {
-        const raw = await AsyncStorage.getItem(USER_STORAGE_KEY);
-        if (!raw) {
-          restoreFromCloud([]);
-          setCurrentUser(null);
-          return;
-        }
+  const handleLogout = useCallback(async () => {
+    registerDbChangeListener(null);
+    try {
+      // Đẩy nốt dữ liệu chưa đồng bộ lên Backend trước khi xóa phiên cục bộ
+      if (hasUnsyncedData()) {
+        await syncCurrentUserInBackground();
+      }
+    } catch {
+      // Bỏ qua nếu mất mạng lúc đăng xuất
+    }
+    await AsyncStorage.removeItem(USER_STORAGE_KEY);
+    restoreFromCloud([]);
+    markAllAsSynced();
+    setCurrentUser(null);
+  }, []);
 
-        const savedUser: SyncUser = JSON.parse(raw);
-        // Xác thực lại với Backend xem tài khoản có hợp lệ không
-        const state = await fetchBackendState(savedUser.id);
-        if (state?.user) {
-          setCurrentUser(state.user);
-          await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(state.user));
-          const cloudTxs = Array.isArray(state.transactions) ? state.transactions : [];
-          restoreFromCloud(cloudTxs);
-        } else {
-          await AsyncStorage.removeItem(USER_STORAGE_KEY);
-          restoreFromCloud([]);
-          setCurrentUser(null);
-        }
-      } catch {
-        // Không xác thực được tài khoản -> xóa phiên cũ và ép về màn hình Đăng nhập
+  // 1. Mỗi lần mở mới / reload app đều xóa phiên cũ để ép đăng nhập lại
+  useEffect(() => {
+    const forceLoginOnLaunch = async () => {
+      try {
+        registerDbChangeListener(null);
         await AsyncStorage.removeItem(USER_STORAGE_KEY);
         restoreFromCloud([]);
+        markAllAsSynced();
         setCurrentUser(null);
       } finally {
         setCheckingSession(false);
       }
     };
-    void loadSavedUser();
+    void forceLoginOnLaunch();
   }, []);
 
+  // 2. Sau khi đăng nhập: bật tự đồng bộ ngầm và tự đăng xuất khi thoát app ra nền
+  useEffect(() => {
+    if (!currentUser?.id) {
+      registerDbChangeListener(null);
+      return;
+    }
+
+    registerDbChangeListener(triggerAutoSync);
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'background') {
+        void handleLogout();
+      }
+    });
+
+    const interval = setInterval(() => {
+      if (hasUnsyncedData()) {
+        void syncCurrentUserInBackground();
+      }
+    }, 10000);
+
+    return () => {
+      registerDbChangeListener(null);
+      appStateSub.remove();
+      clearInterval(interval);
+    };
+  }, [currentUser?.id, handleLogout]);
+
+  // Đăng nhập thành công: lưu phiên tạm trong lúc dùng và tải dữ liệu từ Backend về máy
   const handleAuthSuccess = async (user: SyncUser) => {
-    setCurrentUser(user);
-    await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+    setCheckingSession(true);
+    try {
+      let resolvedUser = user;
+      await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+
+      try {
+        const state = await fetchBackendState(user.id);
+        if (state?.user) {
+          resolvedUser = state.user;
+          await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(state.user));
+        }
+        const cloudTxs = Array.isArray(state?.transactions) ? state.transactions : [];
+        restoreFromCloud(cloudTxs);
+        markAllAsSynced();
+      } catch (err) {
+        console.warn('Chưa tải được dữ liệu từ Backend khi đăng nhập:', err);
+      }
+
+      setCurrentUser(resolvedUser);
+    } finally {
+      setCheckingSession(false);
+    }
   };
 
   const handleUserUpdated = async (updatedUser: SyncUser) => {
     setCurrentUser(updatedUser);
     await AsyncStorage.setItem(USER_STORAGE_KEY, JSON.stringify(updatedUser));
-  };
-
-  const handleLogout = async () => {
-    await AsyncStorage.removeItem(USER_STORAGE_KEY);
-    restoreFromCloud([]);
-    setCurrentUser(null);
   };
 
   if (checkingSession) {

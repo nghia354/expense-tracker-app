@@ -5,9 +5,110 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Web Admin — Quản Lý Chi Tiêu</title>
   <link rel="stylesheet" href="style.css" />
+  <style>
+    .hidden { display: none !important; }
+    .login-overlay {
+      position: fixed; inset: 0; background: linear-gradient(135deg, #0f172a, #1e293b);
+      display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 1000;
+    }
+    .login-card {
+      width: 100%; max-width: 400px; background: #fff; border-radius: 16px;
+      padding: 28px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .login-card h2 { margin: 0 0 6px; color: #0f172a; font-size: 22px; }
+    .login-card p { margin: 0 0 18px; color: #64748b; font-size: 13px; }
+    .form-group { margin-bottom: 14px; }
+    .form-group label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin-bottom: 6px; }
+    .form-control {
+      width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #cbd5e1;
+      border-radius: 10px; font-size: 14px; outline: none;
+    }
+    .form-control:focus { border-color: #0f766e; }
+    .login-error { color: #b91c1c; font-size: 13px; margin-bottom: 12px; min-height: 18px; }
+    .nav-tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 20px;
+    }
+    .tab-btn {
+      padding: 9px 16px; border-radius: 10px; border: 1px solid #e2e8f0;
+      background: #fff; color: #334155; font-weight: 600; font-size: 14px; cursor: pointer;
+    }
+    .tab-btn.active { background: #0f766e; color: #fff; border-color: #0f766e; }
+    .badge-locked { background: #fee2e2; color: #991b1b; }
+    .badge-active { background: #dcfce7; color: #166534; }
+    .badge-open { background: #fef3c7; color: #92400e; }
+    .badge-progress { background: #dbeafe; color: #1e40af; }
+    .btn-lock {
+      background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn-unlock {
+      background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0;
+      padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .btn-logout {
+      background: #fee2e2; color: #991b1b; border: none; padding: 8px 14px;
+      border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px;
+    }
+    .gateway-bars { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+    .bar-row { display: flex; flex-direction: column; gap: 6px; }
+    .bar-meta { display: flex; justify-content: space-between; font-size: 13px; color: #334155; }
+    .bar-track { height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: #0f766e; border-radius: 999px; }
+    .pkg-form-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 12px;
+    }
+    .pkg-label {
+      font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px; color: #334155;
+    }
+    .reply-box {
+      display: flex; flex-direction: column; gap: 6px; min-width: 220px;
+    }
+    .reply-box textarea {
+      width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px;
+      border: 1px solid #cbd5e1; font-size: 12px; resize: vertical;
+    }
+    .reply-actions { display: flex; gap: 6px; align-items: center; }
+    .reply-actions select {
+      padding: 5px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 12px;
+    }
+  </style>
 </head>
 <body>
-  <div class="container">
+  <!-- Màn hình đăng nhập Admin (UC_17) -->
+  <div id="loginOverlay" class="login-overlay">
+    <form id="adminLoginForm" class="login-card" autocomplete="off" onsubmit="handleAdminLogin(event)">
+      <h2>Đăng Nhập Quản Trị</h2>
+      <p>Hệ thống Quản lý Chi tiêu Cá nhân</p>
+      <div class="form-group">
+        <label for="adminEmail">Email quản trị</label>
+        <input
+          id="adminEmail"
+          class="form-control"
+          type="email"
+          placeholder="Nhập email quản trị"
+          autocomplete="off"
+          required
+        />
+      </div>
+      <div class="form-group">
+        <label for="adminPassword">Mật khẩu</label>
+        <input
+          id="adminPassword"
+          class="form-control"
+          type="password"
+          placeholder="Nhập mật khẩu"
+          autocomplete="new-password"
+          required
+        />
+      </div>
+      <div id="loginError" class="login-error"></div>
+      <button type="submit" class="btn-primary" style="width:100%; padding:11px;">Đăng nhập</button>
+    </form>
+  </div>
+
+  <!-- Bảng điều khiển chính -->
+  <div id="dashboardApp" class="container hidden">
     <header>
       <div>
         <h1>Web Admin — Quản Lý Chi Tiêu</h1>
@@ -16,6 +117,7 @@
       <div class="header-actions">
         <span id="connectionStatus" class="status-badge">Đang kết nối...</span>
         <button class="btn-primary" onclick="loadDashboard()">Làm mới</button>
+        <button class="btn-logout" onclick="handleAdminLogout()">Đăng xuất</button>
       </div>
     </header>
 
@@ -33,84 +135,199 @@
         <div id="gatewayRevenue" class="card-value income-text">0 đ</div>
       </div>
       <div class="card">
-        <div class="card-label">Giao Dịch Đã Đồng Bộ</div>
-        <div id="totalTransactions" class="card-value">0</div>
+        <div class="card-label">Giao Dịch / Mục Tiêu TK</div>
+        <div id="totalTransactions" class="card-value">0 / 0</div>
       </div>
     </section>
 
-    <section class="card section-gap">
-      <div class="card-header">
-        <h2>Quản Lý Tài Khoản Người Dùng</h2>
-        <input
-          type="text"
-          id="searchInput"
-          class="search-input"
-          placeholder="Tìm theo tên hoặc email..."
-          oninput="renderUsers()"
-        />
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Họ tên</th>
-              <th>Email</th>
-              <th>Gói</th>
-              <th>Số dư</th>
-              <th>Giao dịch</th>
-              <th>Cập nhật</th>
-              <th>Thao tác</th>
-            </tr>
-          </thead>
-          <tbody id="usersTableBody">
-            <tr><td colspan="8" class="empty-state">Đang tải dữ liệu...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <nav class="nav-tabs">
+      <button class="tab-btn active" onclick="switchTab('overview', this)">Tổng quan & Doanh thu</button>
+      <button class="tab-btn" onclick="switchTab('users', this)">Tài khoản & Phân quyền</button>
+      <button class="tab-btn" onclick="switchTab('packages', this)">Cấu hình gói Premium</button>
+      <button class="tab-btn" onclick="switchTab('support', this)">Hỗ trợ sự cố (<span id="openTicketsBadge">0</span>)</button>
+    </nav>
 
-    <div class="two-col">
-      <section class="card">
+    <!-- TAB 1: TỔNG QUAN & DOANH THU (UC_15) -->
+    <div id="tab-overview">
+      <section class="card section-gap">
         <div class="card-header">
-          <h2>Lịch Sử Thanh Toán Premium</h2>
+          <h2>Thống Kê Doanh Thu Theo Cổng Thanh Toán (UC_15)</h2>
+          <span id="conversionSummary" class="subtitle">Tỷ lệ chuyển đổi Premium: 0%</span>
+        </div>
+        <div id="gatewayBars" class="gateway-bars">
+          <div class="empty-state">Chưa có dữ liệu doanh thu.</div>
+        </div>
+      </section>
+
+      <div class="two-col">
+        <section class="card">
+          <div class="card-header">
+            <h2>Lịch Sử Thanh Toán Premium</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Mã GD</th>
+                  <th>Người dùng</th>
+                  <th>Cổng</th>
+                  <th>Số tiền</th>
+                  <th>Trạng thái</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody id="paymentsTableBody">
+                <tr><td colspan="6" class="empty-state">Chưa có thanh toán nào.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>Nhật Ký Đồng Bộ Gần Đây</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Người dùng</th>
+                  <th>Số dư</th>
+                  <th>Danh mục</th>
+                  <th>Giao dịch</th>
+                  <th>Thời gian</th>
+                </tr>
+              </thead>
+              <tbody id="syncLogsTableBody">
+                <tr><td colspan="5" class="empty-state">Chưa có lịch sử đồng bộ.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- TAB 2: TÀI KHOẢN & PHÂN QUYỀN (UC_13) -->
+    <div id="tab-users" class="hidden">
+      <section class="card section-gap">
+        <div class="card-header">
+          <h2>Quản Lý Tài Khoản & Phân Quyền (UC_13)</h2>
+          <input
+            type="text"
+            id="searchInput"
+            class="search-input"
+            aria-label="Tìm theo tên hoặc email"
+            placeholder="Tìm theo tên hoặc email..."
+            oninput="renderUsers()"
+          />
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Mã GD</th>
-                <th>Người dùng</th>
-                <th>Cổng</th>
-                <th>Số tiền</th>
+                <th>ID</th>
+                <th>Họ tên</th>
+                <th>Email</th>
+                <th>Gói</th>
                 <th>Trạng thái</th>
-                <th>Thời gian</th>
+                <th>Số dư</th>
+                <th>Giao dịch</th>
+                <th>Mục tiêu TK</th>
+                <th>Cập nhật</th>
+                <th>Thao tác</th>
               </tr>
             </thead>
-            <tbody id="paymentsTableBody">
-              <tr><td colspan="6" class="empty-state">Chưa có thanh toán nào.</td></tr>
+            <tbody id="usersTableBody">
+              <tr><td colspan="10" class="empty-state">Đang tải dữ liệu...</td></tr>
             </tbody>
           </table>
         </div>
       </section>
+    </div>
+
+    <!-- TAB 3: CẤU HÌNH GÓI PREMIUM (UC_14) -->
+    <div id="tab-packages" class="hidden">
+      <section class="card section-gap">
+        <div class="card-header">
+          <h2 id="pkgFormTitle">Thêm / Cập Nhật Gói Premium (UC_14)</h2>
+          <button id="cancelEditPkgBtn" class="btn-muted hidden" onclick="resetPackageForm()">Hủy sửa</button>
+        </div>
+        <form onsubmit="handleSavePackage(event)">
+          <input type="hidden" id="pkgId" />
+          <div class="pkg-form-grid">
+            <div>
+              <label for="pkgName" class="pkg-label">Tên gói</label>
+              <input id="pkgName" class="form-control" placeholder="VD: Premium Quý" required />
+            </div>
+            <div>
+              <label for="pkgPrice" class="pkg-label">Giá (VNĐ)</label>
+              <input id="pkgPrice" class="form-control" type="number" min="1000" placeholder="99000" required />
+            </div>
+            <div>
+              <label for="pkgDays" class="pkg-label">Thời hạn (ngày)</label>
+              <input id="pkgDays" class="form-control" type="number" min="1" placeholder="30" required />
+            </div>
+            <div>
+              <label for="pkgActive" class="pkg-label">Trạng thái</label>
+              <select id="pkgActive" class="form-control">
+                <option value="1">Đang mở bán</option>
+                <option value="0">Tạm ẩn</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-bottom:12px;">
+            <label for="pkgDesc" class="pkg-label">Mô tả quyền lợi</label>
+            <input id="pkgDesc" class="form-control" placeholder="Mô tả các quyền lợi của gói..." />
+          </div>
+          <button type="submit" class="btn-primary">Lưu cấu hình gói</button>
+        </form>
+      </section>
 
       <section class="card">
         <div class="card-header">
-          <h2>Nhật Ký Đồng Bộ Gần Đây</h2>
+          <h2>Danh Sách Gói Premium Hiện Có</h2>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Người dùng</th>
-                <th>Số dư</th>
-                <th>Danh mục</th>
-                <th>Giao dịch</th>
-                <th>Thời gian</th>
+                <th>ID</th>
+                <th>Tên gói</th>
+                <th>Giá</th>
+                <th>Thời hạn</th>
+                <th>Mô tả</th>
+                <th>Trạng thái</th>
+                <th>Thao tác</th>
               </tr>
             </thead>
-            <tbody id="syncLogsTableBody">
-              <tr><td colspan="5" class="empty-state">Chưa có lịch sử đồng bộ.</td></tr>
+            <tbody id="packagesTableBody">
+              <tr><td colspan="7" class="empty-state">Chưa có gói Premium nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <!-- TAB 4: HỖ TRỢ SỰ CỐ (UC_16) -->
+    <div id="tab-support" class="hidden">
+      <section class="card">
+        <div class="card-header">
+          <h2>Tiếp Nhận & Phản Hồi Yêu Cầu Hỗ Trợ (UC_16)</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Người gửi</th>
+                <th>Tiêu đề & Nội dung</th>
+                <th>Trạng thái</th>
+                <th>Thời gian</th>
+                <th>Phản hồi của Admin</th>
+              </tr>
+            </thead>
+            <tbody id="ticketsTableBody">
+              <tr><td colspan="6" class="empty-state">Chưa có yêu cầu hỗ trợ nào.</td></tr>
             </tbody>
           </table>
         </div>
@@ -120,10 +337,31 @@
 
   <script>
     const API_BASE = window.location.port === "4000" ? "" : "http://localhost:4000";
-    let allUsers = [];
 
+    let adminToken = "";
+    let allUsers = [];
+    let allPackages = [];
+    let allTickets = [];
+
+    const loginOverlay = document.getElementById("loginOverlay");
+    const dashboardApp = document.getElementById("dashboardApp");
+    const adminLoginForm = document.getElementById("adminLoginForm");
     const statusEl = document.getElementById("connectionStatus");
     const lastUpdatedEl = document.getElementById("lastUpdated");
+
+    function showLogin(msg = "") {
+      adminToken = "";
+      localStorage.removeItem("expense_admin_token_v1");
+      adminLoginForm.reset();
+      loginOverlay.classList.remove("hidden");
+      dashboardApp.classList.add("hidden");
+      document.getElementById("loginError").textContent = msg;
+    }
+
+    function showDashboard() {
+      loginOverlay.classList.add("hidden");
+      dashboardApp.classList.remove("hidden");
+    }
 
     function formatVND(num) {
       return Math.round(Number(num) || 0).toLocaleString("vi-VN") + " đ";
@@ -131,38 +369,126 @@
 
     function escapeHtml(str) {
       return String(str ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
     }
+
+    async function adminFetch(path, options = {}) {
+      const headers = {
+        "Content-Type": "application/json",
+        ...options.headers,
+        Authorization: `Bearer ${adminToken}`,
+      };
+      const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      if (res.status === 401) {
+        showLogin("Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.");
+        throw new Error("UNAUTHORIZED");
+      }
+      return res;
+    }
+
+    window.switchTab = function (tabName, btnEl) {
+      ["overview", "users", "packages", "support"].forEach((t) => {
+        document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tabName);
+      });
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      if (btnEl) btnEl.classList.add("active");
+    };
+
+    window.handleAdminLogin = async function (event) {
+      event.preventDefault();
+      const email = document.getElementById("adminEmail").value.trim();
+      const password = document.getElementById("adminPassword").value;
+      const errEl = document.getElementById("loginError");
+      errEl.textContent = "";
+
+      try {
+        const res = await fetch(`${API_BASE}/api/admin/login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errEl.textContent = data.error || "Đăng nhập thất bại";
+          return;
+        }
+        adminToken = data.token;
+        adminLoginForm.reset();
+        showDashboard();
+        await loadDashboard();
+      } catch {
+        errEl.textContent = "Không kết nối được tới Backend (cổng 4000).";
+      }
+    };
+
+    window.handleAdminLogout = function () {
+      showLogin();
+    };
 
     async function loadDashboard() {
       try {
-        const res = await fetch(`${API_BASE}/api/admin/summary`);
+        const res = await adminFetch("/api/admin/summary");
         if (!res.ok) throw new Error("API trả về lỗi");
         const data = await res.json();
 
         allUsers = data.users || [];
+        allPackages = data.packages || [];
+        allTickets = data.tickets || [];
+
         document.getElementById("totalUsers").textContent = data.totalUsers ?? allUsers.length;
         document.getElementById("premiumUsers").textContent = data.premiumUsers ?? 0;
         document.getElementById("gatewayRevenue").textContent = formatVND(data.gatewayRevenue);
-        document.getElementById("totalTransactions").textContent = data.totalTransactions ?? 0;
+        document.getElementById("totalTransactions").textContent =
+          `${data.totalTransactions ?? 0} / ${data.totalSavingsGoals ?? 0}`;
+        document.getElementById("openTicketsBadge").textContent = data.openTickets ?? 0;
+        document.getElementById("conversionSummary").textContent =
+          `Tỷ lệ chuyển đổi Premium: ${data.conversionRate ?? 0}% (${data.totalPayments ?? 0} giao dịch thanh toán)`;
 
         statusEl.textContent = "Backend SQLite: Đã kết nối";
         statusEl.classList.add("online");
         statusEl.classList.remove("offline");
         lastUpdatedEl.textContent = "Cập nhật lúc: " + new Date().toLocaleTimeString("vi-VN");
 
+        renderGatewayBars(data.revenueByGateway || [], data.gatewayRevenue || 0);
         renderUsers();
         renderPayments(data.recentPayments || []);
         renderSyncLogs(data.syncLogs || []);
+        renderPackages();
+        renderTickets();
       } catch (err) {
+        if (err.message === "UNAUTHORIZED") return;
         statusEl.textContent = "Mất kết nối Backend (cổng 4000)";
         statusEl.classList.remove("online");
         statusEl.classList.add("offline");
         lastUpdatedEl.textContent = "Hãy kiểm tra lại lệnh node server.js";
       }
+    }
+
+    function renderGatewayBars(list, totalRevenue) {
+      const container = document.getElementById("gatewayBars");
+      if (!list.length) {
+        container.innerHTML = '<div class="empty-state">Chưa có giao dịch thanh toán nào.</div>';
+        return;
+      }
+      container.innerHTML = list
+        .map((item) => {
+          const percent = totalRevenue > 0 ? Math.round((item.total / totalRevenue) * 100) : 0;
+          return `
+            <div class="bar-row">
+              <div class="bar-meta">
+                <strong>${escapeHtml(item.gateway)} (${item.count} lượt)</strong>
+                <span>${formatVND(item.total)} (${percent}%)</span>
+              </div>
+              <div class="bar-track">
+                <div class="bar-fill" style="width:${Math.max(percent, 4)}%"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
     }
 
     function renderUsers() {
@@ -175,13 +501,14 @@
       );
 
       if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="8" class="empty-state">Không tìm thấy tài khoản nào.</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" class="empty-state">Không tìm thấy tài khoản nào.</td></tr>';
         return;
       }
 
       tbody.innerHTML = filtered
         .map((u) => {
           const isPrem = Boolean(u.is_premium);
+          const isLocked = Boolean(u.is_locked);
           return `
             <tr>
               <td>#${u.id}</td>
@@ -192,8 +519,14 @@
                   ${isPrem ? "Premium" : "Miễn phí"}
                 </span>
               </td>
+              <td>
+                <span class="badge ${isLocked ? "badge-locked" : "badge-active"}">
+                  ${isLocked ? "Đã khóa" : "Hoạt động"}
+                </span>
+              </td>
               <td>${formatVND(u.available_balance)}</td>
               <td>${u.transaction_count ?? 0}</td>
+              <td>${u.savings_goal_count ?? 0}</td>
               <td>${escapeHtml(u.updated_at || "-")}</td>
               <td>
                 <div class="actions">
@@ -201,7 +534,13 @@
                     class="${isPrem ? "btn-muted" : "btn-warning"}"
                     onclick="togglePremium(${u.id}, ${isPrem ? 0 : 1})"
                   >
-                    ${isPrem ? "Hạ Miễn phí" : "Lên Premium"}
+                    ${isPrem ? "Hạ Thường" : "Lên Premium"}
+                  </button>
+                  <button
+                    class="${isLocked ? "btn-unlock" : "btn-lock"}"
+                    onclick="toggleLock(${u.id}, ${isLocked ? 0 : 1})"
+                  >
+                    ${isLocked ? "Mở khóa" : "Khóa"}
                   </button>
                   <button class="btn-delete" onclick="deleteUser(${u.id})">Xóa</button>
                 </div>
@@ -255,17 +594,114 @@
         .join("");
     }
 
+    function renderPackages() {
+      const tbody = document.getElementById("packagesTableBody");
+      if (!allPackages.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Chưa có gói Premium nào.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = allPackages
+        .map((pkg) => {
+          const active = Boolean(pkg.is_active);
+          return `
+            <tr>
+              <td>#${pkg.id}</td>
+              <td><strong>${escapeHtml(pkg.name)}</strong></td>
+              <td class="amount-income">${formatVND(pkg.price)}</td>
+              <td>${pkg.duration_days} ngày</td>
+              <td>${escapeHtml(pkg.description || "-")}</td>
+              <td>
+                <span class="badge ${active ? "badge-active" : "badge-locked"}">
+                  ${active ? "Đang mở bán" : "Tạm ẩn"}
+                </span>
+              </td>
+              <td>
+                <div class="actions">
+                  <button class="btn-warning" onclick="editPackage(${pkg.id})">Sửa</button>
+                  <button class="btn-delete" onclick="deletePackage(${pkg.id})">Xóa</button>
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    function renderTickets() {
+      const tbody = document.getElementById("ticketsTableBody");
+      if (!allTickets.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Chưa có yêu cầu hỗ trợ nào.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = allTickets
+        .map((t) => {
+          const statusClass =
+            t.status === "RESOLVED"
+              ? "badge-active"
+              : t.status === "IN_PROGRESS"
+                ? "badge-progress"
+                : "badge-open";
+          const statusLabel =
+            t.status === "RESOLVED"
+              ? "Đã xử lý"
+              : t.status === "IN_PROGRESS"
+                ? "Đang xử lý"
+                : "Mới tiếp nhận";
+          return `
+            <tr>
+              <td>#${t.id}</td>
+              <td>
+                <strong>${escapeHtml(t.user_name)}</strong><br />
+                <span style="font-size:12px;color:#64748b;">${escapeHtml(t.user_email)}</span>
+              </td>
+              <td>
+                <strong>${escapeHtml(t.subject)}</strong><br />
+                <span style="font-size:12px;color:#475569;">${escapeHtml(t.message)}</span>
+              </td>
+              <td><span class="badge ${statusClass}">${statusLabel}</span></td>
+              <td>${escapeHtml(t.created_at)}</td>
+              <td>
+                <div class="reply-box">
+                  <textarea id="reply-${t.id}" rows="2" aria-label="Phản hồi hỗ trợ" placeholder="Nhập phản hồi...">${escapeHtml(t.admin_reply || "")}</textarea>
+                  <div class="reply-actions">
+                    <select id="status-${t.id}" aria-label="Trạng thái hỗ trợ">
+                      <option value="OPEN" ${t.status === "OPEN" ? "selected" : ""}>Mới</option>
+                      <option value="IN_PROGRESS" ${t.status === "IN_PROGRESS" ? "selected" : ""}>Đang xử lý</option>
+                      <option value="RESOLVED" ${t.status === "RESOLVED" ? "selected" : ""}>Đã xử lý</option>
+                    </select>
+                    <button class="btn-primary" style="padding:5px 10px;font-size:12px;" onclick="replyTicket(${t.id})">Lưu</button>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
     window.togglePremium = async function (userId, nextValue) {
       try {
-        const res = await fetch(`${API_BASE}/api/admin/users/${userId}/premium`, {
+        const res = await adminFetch(`/api/admin/users/${userId}/premium`, {
           method: "PATCH",
-          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ isPremium: Boolean(nextValue) }),
         });
         if (!res.ok) throw new Error("Cập nhật gói thất bại");
         await loadDashboard();
       } catch (err) {
-        alert(err.message);
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
+      }
+    };
+
+    window.toggleLock = async function (userId, nextValue) {
+      try {
+        const res = await adminFetch(`/api/admin/users/${userId}/lock`, {
+          method: "PATCH",
+          body: JSON.stringify({ isLocked: Boolean(nextValue) }),
+        });
+        if (!res.ok) throw new Error("Cập nhật trạng thái khóa thất bại");
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
       }
     };
 
@@ -275,17 +711,93 @@
       if (!confirm(`Xóa tài khoản ${label} và toàn bộ dữ liệu liên quan?`)) return;
 
       try {
-        const res = await fetch(`${API_BASE}/api/admin/users/${userId}`, {
-          method: "DELETE",
-        });
+        const res = await adminFetch(`/api/admin/users/${userId}`, { method: "DELETE" });
         if (!res.ok) throw new Error("Xóa tài khoản thất bại");
         await loadDashboard();
       } catch (err) {
-        alert(err.message);
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
       }
     };
 
-    loadDashboard();
+    window.editPackage = function (pkgId) {
+      const pkg = allPackages.find((p) => p.id === pkgId);
+      if (!pkg) return;
+      document.getElementById("pkgId").value = pkg.id;
+      document.getElementById("pkgName").value = pkg.name;
+      document.getElementById("pkgPrice").value = pkg.price;
+      document.getElementById("pkgDays").value = pkg.duration_days;
+      document.getElementById("pkgActive").value = pkg.is_active ? "1" : "0";
+      document.getElementById("pkgDesc").value = pkg.description || "";
+      document.getElementById("pkgFormTitle").textContent = `Đang sửa gói #${pkg.id}`;
+      document.getElementById("cancelEditPkgBtn").classList.remove("hidden");
+    };
+
+    window.resetPackageForm = function () {
+      document.getElementById("pkgId").value = "";
+      document.getElementById("pkgName").value = "";
+      document.getElementById("pkgPrice").value = "";
+      document.getElementById("pkgDays").value = "";
+      document.getElementById("pkgActive").value = "1";
+      document.getElementById("pkgDesc").value = "";
+      document.getElementById("pkgFormTitle").textContent = "Thêm / Cập Nhật Gói Premium (UC_14)";
+      document.getElementById("cancelEditPkgBtn").classList.add("hidden");
+    };
+
+    window.handleSavePackage = async function (event) {
+      event.preventDefault();
+      const id = document.getElementById("pkgId").value;
+      const payload = {
+        name: document.getElementById("pkgName").value.trim(),
+        price: Number(document.getElementById("pkgPrice").value),
+        durationDays: Number(document.getElementById("pkgDays").value),
+        isActive: document.getElementById("pkgActive").value === "1",
+        description: document.getElementById("pkgDesc").value.trim(),
+      };
+
+      try {
+        const res = await adminFetch(
+          id ? `/api/admin/packages/${id}` : "/api/admin/packages",
+          {
+            method: id ? "PUT" : "POST",
+            body: JSON.stringify(payload),
+          }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Lưu gói thất bại");
+        resetPackageForm();
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
+      }
+    };
+
+    window.deletePackage = async function (pkgId) {
+      if (!confirm(`Xóa gói Premium #${pkgId}?`)) return;
+      try {
+        const res = await adminFetch(`/api/admin/packages/${pkgId}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("Xóa gói thất bại");
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
+      }
+    };
+
+    window.replyTicket = async function (ticketId) {
+      const adminReply = document.getElementById(`reply-${ticketId}`).value.trim();
+      const status = document.getElementById(`status-${ticketId}`).value;
+      try {
+        const res = await adminFetch(`/api/admin/support/${ticketId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status, adminReply }),
+        });
+        if (!res.ok) throw new Error("Cập nhật hỗ trợ thất bại");
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") alert(err.message);
+      }
+    };
+
+    showLogin();
   </script>
 </body>
 </html>

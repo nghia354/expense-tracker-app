@@ -19,6 +19,7 @@ import {
   BudgetCategoryItem,
   SavingsGoalItem,
   getMonthlyBudgets,
+  getUnbudgetedExpensesForMonth,
   upsertBudgetLimit,
   deleteBudgetLimit,
   addExpenseCategory,
@@ -28,6 +29,8 @@ import {
   deleteSavingsGoal,
 } from '../database/db';
 import { syncCurrentUserInBackground } from '../services/syncService';
+
+type IoniconName = Extract<keyof typeof Ionicons.glyphMap, string>;
 
 const CATEGORY_ICONS = [
   'fast-food',
@@ -52,7 +55,7 @@ const formatCurrency = (value: number) =>
   `${Math.round(value).toLocaleString('vi-VN')} đ`;
 
 const formatNumberInput = (raw: string) => {
-  const digits = raw.replace(/\D/g, '');
+  const digits = raw.replaceAll(/\D/g, '');
   if (!digits) return '';
   let result = '';
   for (let i = 0; i < digits.length; i++) {
@@ -65,7 +68,7 @@ const formatNumberInput = (raw: string) => {
 };
 
 const parseNumberInput = (formatted: string) =>
-  Number(formatted.replace(/\D/g, '')) || 0;
+  Number(formatted.replaceAll(/\D/g, '')) || 0;
 
 const getMonthKey = (date: Date) => {
   const year = date.getFullYear();
@@ -141,7 +144,7 @@ function BudgetItemCard({
         <View style={styles.itemLeft}>
           <View style={styles.iconCircle}>
             <Ionicons
-              name={(item.icon as keyof typeof Ionicons.glyphMap) || 'pricetag-outline'}
+              name={(item.icon as IoniconName) || 'pricetag-outline'}
               size={20}
               color={COLORS.primary}
             />
@@ -177,9 +180,56 @@ function BudgetItemCard({
   );
 }
 
+function UnbudgetedExpenseSection({
+  items,
+  onSetLimit,
+}: Readonly<{
+  items: BudgetCategoryItem[];
+  onSetLimit: (item: BudgetCategoryItem) => void;
+}>) {
+  if (items.length === 0) return null;
+
+  const totalUnbudgeted = items.reduce((sum, item) => sum + item.spent_amount, 0);
+
+  return (
+    <View style={styles.unbudgetedSection}>
+      <View style={styles.sectionHeaderRow}>
+        <Text style={styles.sectionTitle}>Chi phát sinh ngoài ngân sách</Text>
+        <Text style={styles.unbudgetedTotal}>{formatCurrency(totalUnbudgeted)}</Text>
+      </View>
+
+      {items.map((item) => (
+        <View key={item.category_id} style={styles.unbudgetedCard}>
+          <View style={styles.itemHeader}>
+            <View style={styles.itemLeft}>
+              <View style={styles.unbudgetedIconCircle}>
+                <Ionicons
+                  name={(item.icon as IoniconName) || 'sparkles-outline'}
+                  size={20}
+                  color="#B45309"
+                />
+              </View>
+              <View style={styles.flexOne}>
+                <Text style={styles.itemName}>{item.name}</Text>
+                <Text style={styles.unbudgetedAmount}>
+                  Đã chi: {formatCurrency(item.spent_amount)}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity style={styles.setLimitPill} onPress={() => onSetLimit(item)}>
+              <Text style={styles.setLimitText}>Đặt hạn mức</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
 function BudgetTabContent({
   selectedDate,
   budgets,
+  unbudgeted,
   onChangeMonth,
   onOpenAddCategory,
   onEditBudget,
@@ -187,15 +237,18 @@ function BudgetTabContent({
 }: Readonly<{
   selectedDate: Date;
   budgets: BudgetCategoryItem[];
+  unbudgeted: BudgetCategoryItem[];
   onChangeMonth: (delta: number) => void;
   onOpenAddCategory: () => void;
   onEditBudget: (item: BudgetCategoryItem) => void;
   onDeleteBudget: (item: BudgetCategoryItem) => void;
 }>) {
   const totalLimit = budgets.reduce((sum, item) => sum + item.limit_amount, 0);
-  const totalSpent = budgets.reduce((sum, item) => sum + item.spent_amount, 0);
-  const totalRemaining = totalLimit - totalSpent;
-  const overallPercent = totalLimit > 0 ? (totalSpent / totalLimit) * 100 : 0;
+  const totalSpentBudgeted = budgets.reduce((sum, item) => sum + item.spent_amount, 0);
+  const totalUnbudgeted = unbudgeted.reduce((sum, item) => sum + item.spent_amount, 0);
+  const totalSpentAll = totalSpentBudgeted + totalUnbudgeted;
+  const totalRemaining = totalLimit - totalSpentBudgeted;
+  const overallPercent = totalLimit > 0 ? (totalSpentBudgeted / totalLimit) * 100 : 0;
 
   const exceededItems = budgets.filter((b) => b.spent_amount > b.limit_amount);
   const warningItems = budgets.filter(
@@ -221,14 +274,14 @@ function BudgetTabContent({
             <Text style={styles.summaryBig}>{formatCurrency(totalLimit)}</Text>
           </View>
           <View style={styles.alignRight}>
-            <Text style={styles.summaryLabel}>Đã chi tiêu</Text>
+            <Text style={styles.summaryLabel}>Đã chi trong NS</Text>
             <Text
               style={[
                 styles.summarySpent,
-                totalLimit > 0 && totalSpent > totalLimit && styles.textDanger,
+                totalLimit > 0 && totalSpentBudgeted > totalLimit && styles.textDanger,
               ]}
             >
-              {formatCurrency(totalSpent)}
+              {formatCurrency(totalSpentBudgeted)}
             </Text>
           </View>
         </View>
@@ -262,6 +315,17 @@ function BudgetTabContent({
               : `Còn ${formatCurrency(totalRemaining)}`}
           </Text>
         </View>
+
+        {totalUnbudgeted > 0 && (
+          <View style={styles.unbudgetedSummaryRow}>
+            <Text style={styles.unbudgetedSummaryLabel}>
+              Phát sinh ngoài NS: {formatCurrency(totalUnbudgeted)}
+            </Text>
+            <Text style={styles.unbudgetedSummaryTotal}>
+              Tổng chi tháng: {formatCurrency(totalSpentAll)}
+            </Text>
+          </View>
+        )}
       </View>
 
       {exceededItems.length > 0 && (
@@ -307,6 +371,8 @@ function BudgetTabContent({
           />
         ))
       )}
+
+      <UnbudgetedExpenseSection items={unbudgeted} onSetLimit={onEditBudget} />
     </>
   );
 }
@@ -501,6 +567,7 @@ export default function BudgetScreen() {
   const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
 
   const [budgets, setBudgets] = useState<BudgetCategoryItem[]>([]);
+  const [unbudgeted, setUnbudgeted] = useState<BudgetCategoryItem[]>([]);
   const [goals, setGoals] = useState<SavingsGoalItem[]>([]);
 
   const [editingCategory, setEditingCategory] = useState<BudgetCategoryItem | null>(null);
@@ -527,6 +594,7 @@ export default function BudgetScreen() {
   const loadData = useCallback(() => {
     try {
       setBudgets(getMonthlyBudgets(monthKey));
+      setUnbudgeted(getUnbudgetedExpensesForMonth(monthKey));
       setGoals(getSavingsGoals());
     } catch (error) {
       console.error('Lỗi tải dữ liệu ngân sách:', error);
@@ -555,7 +623,7 @@ export default function BudgetScreen() {
     upsertBudgetLimit(editingCategory.category_id, monthKey, parseNumberInput(limitInput));
     setEditingCategory(null);
     loadData();
-    syncCurrentUserInBackground();
+    void syncCurrentUserInBackground();
   };
 
   const handleDeleteBudget = (item: BudgetCategoryItem) => {
@@ -567,7 +635,7 @@ export default function BudgetScreen() {
         onPress: () => {
           deleteBudgetLimit(item.category_id, monthKey);
           loadData();
-          syncCurrentUserInBackground();
+          void syncCurrentUserInBackground();
         },
       },
     ]);
@@ -586,7 +654,7 @@ export default function BudgetScreen() {
     setNewCatLimit('');
     setShowAddCatModal(false);
     loadData();
-    syncCurrentUserInBackground();
+    void syncCurrentUserInBackground();
   };
 
   const handleAddGoal = () => {
@@ -601,7 +669,7 @@ export default function BudgetScreen() {
     setGoalDeadline('');
     setShowAddGoalModal(false);
     loadData();
-    syncCurrentUserInBackground();
+    void syncCurrentUserInBackground();
   };
 
   const handleContribute = () => {
@@ -615,7 +683,7 @@ export default function BudgetScreen() {
     setContributingGoal(null);
     setContributeInput('');
     loadData();
-    syncCurrentUserInBackground();
+    void syncCurrentUserInBackground();
   };
 
   const handleDeleteGoal = (goal: SavingsGoalItem) => {
@@ -627,7 +695,7 @@ export default function BudgetScreen() {
         onPress: () => {
           deleteSavingsGoal(goal.id);
           loadData();
-          syncCurrentUserInBackground();
+          void syncCurrentUserInBackground();
         },
       },
     ]);
@@ -638,6 +706,8 @@ export default function BudgetScreen() {
     setGoalDeadline(formatDateDisplay(picked));
     setShowCalendarModal(false);
   };
+
+  const isSettingNewLimit = (editingCategory?.limit_amount ?? 0) <= 0;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -667,6 +737,7 @@ export default function BudgetScreen() {
           <BudgetTabContent
             selectedDate={selectedDate}
             budgets={budgets}
+            unbudgeted={unbudgeted}
             onChangeMonth={changeMonth}
             onOpenAddCategory={() => setShowAddCatModal(true)}
             onEditBudget={openBudgetModal}
@@ -685,7 +756,7 @@ export default function BudgetScreen() {
         )}
       </ScrollView>
 
-      {/* Modal Sửa hạn mức danh mục */}
+      {/* Modal Đặt / Sửa hạn mức danh mục */}
       <Modal
         visible={editingCategory !== null}
         transparent
@@ -695,9 +766,14 @@ export default function BudgetScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>
-              Sửa hạn mức: {editingCategory?.name} ({formatMonthLabel(selectedDate)})
+              {isSettingNewLimit ? 'Đặt hạn mức' : 'Sửa hạn mức'}: {editingCategory?.name} (
+              {formatMonthLabel(selectedDate)})
             </Text>
-            <Text style={styles.modalHint}>Nhập 0 để tắt hạn mức của mục này</Text>
+            <Text style={styles.modalHint}>
+              {isSettingNewLimit
+                ? 'Nhập hạn mức tháng để bắt đầu theo dõi & cảnh báo vượt mức'
+                : 'Nhập 0 để tắt hạn mức của mục này'}
+            </Text>
             <TextInput
               style={styles.modalInput}
               placeholder="Ví dụ: 3.000.000"
@@ -949,6 +1025,17 @@ const styles = StyleSheet.create({
   summaryBottomRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   summarySub: { fontSize: 12.5, color: '#64748B', marginTop: 2 },
   summaryRemain: { fontSize: 13, fontWeight: '700' },
+  unbudgetedSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  unbudgetedSummaryLabel: { fontSize: 12, color: '#B45309', fontWeight: '600' },
+  unbudgetedSummaryTotal: { fontSize: 12, color: '#334155', fontWeight: '700' },
   textDanger: { color: '#DC2626' },
   textSuccess: { color: '#16A34A' },
   alertDangerBox: {
@@ -1032,6 +1119,34 @@ const styles = StyleSheet.create({
   statusOverText: { fontSize: 12, fontWeight: '600', color: '#DC2626' },
   statusWarnText: { fontSize: 12, fontWeight: '600', color: '#D97706' },
   statusSafeText: { fontSize: 12, color: '#16A34A', fontWeight: '500' },
+  unbudgetedSection: { marginTop: 8 },
+  unbudgetedTotal: { fontSize: 14, fontWeight: '700', color: '#B45309' },
+  unbudgetedCard: {
+    backgroundColor: '#FFFBEB',
+    borderRadius: 14,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  unbudgetedIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#FEF3C7',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  unbudgetedAmount: { fontSize: 12.5, color: '#92400E', fontWeight: '600', marginTop: 2 },
+  setLimitPill: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#F59E0B',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  setLimitText: { fontSize: 12, fontWeight: '700', color: '#B45309' },
   addGoalBtn: {
     flexDirection: 'row',
     backgroundColor: COLORS.primary,

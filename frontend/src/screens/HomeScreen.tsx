@@ -12,11 +12,13 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
-import { db } from '../database/db';
+import { db, deleteTransactionById } from '../database/db';
+import { getSavedSessionUser } from '../services/syncService';
 import { COLORS } from '../theme/colors';
 
 interface TransactionItem {
   id: number;
+  category_id: number;
   category_name: string;
   category_icon: string;
   amount: number;
@@ -33,7 +35,14 @@ const getTodayVietnamese = () => {
   return `${days[now.getDay()]}, ${now.getDate()} tháng ${now.getMonth() + 1}`;
 };
 
-export default function HomeScreen() {
+const getAvatarInitial = (fullName: string) => {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+return (parts.at(-1) ?? 'U').charAt(0).toUpperCase();
+};
+
+export default function HomeScreen({ navigation }: any) {
+  const [userName, setUserName] = useState('Bạn');
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
   const [totalIncome, setTotalIncome] = useState(0);
   const [totalExpense, setTotalExpense] = useState(0);
@@ -43,11 +52,13 @@ export default function HomeScreen() {
   const loadData = useCallback(() => {
     try {
       const txs = db.getAllSync<TransactionItem>(`
-        SELECT t.id, c.name as category_name, c.icon as category_icon,
-               t.amount, t.type, t.note, t.transaction_date
+        SELECT t.id, t.category_id,
+               COALESCE(c.name, 'Chi khác') as category_name,
+               COALESCE(c.icon, 'pricetag') as category_icon,
+               t.amount, t.type, COALESCE(t.note, '') as note, t.transaction_date
         FROM transactions t
-        JOIN categories c ON t.category_id = c.id
-        ORDER BY t.id DESC
+        LEFT JOIN categories c ON t.category_id = c.id
+        ORDER BY t.transaction_date DESC, t.id DESC
       `);
       setTransactions(txs);
 
@@ -64,16 +75,29 @@ export default function HomeScreen() {
     }
   }, []);
 
+  const loadUserName = useCallback(async () => {
+    const saved = await getSavedSessionUser();
+    if (saved?.name) {
+      setUserName(saved.name.trim());
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       loadData();
-    }, [loadData])
+      void loadUserName();
+    }, [loadData, loadUserName])
   );
 
   const onRefresh = () => {
     setRefreshing(true);
     loadData();
+    void loadUserName();
     setRefreshing(false);
+  };
+
+  const handleEdit = (item: TransactionItem) => {
+    navigation.navigate('Thêm', { editTransaction: item });
   };
 
   const handleDelete = (item: TransactionItem) => {
@@ -87,7 +111,7 @@ export default function HomeScreen() {
           style: 'destructive',
           onPress: () => {
             try {
-              db.runSync('DELETE FROM transactions WHERE id = ?', [item.id]);
+              deleteTransactionById(item.id);
               loadData();
             } catch (error) {
               console.error('Lỗi xóa giao dịch:', error);
@@ -112,18 +136,16 @@ export default function HomeScreen() {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={COLORS.primary} />
         }
       >
-        {/* Header: Xin chào + Avatar */}
         <View style={styles.headerRow}>
           <View>
-            <Text style={styles.greeting}>Xin chào, Nghĩa</Text>
+            <Text style={styles.greeting}>Xin chào, {userName}</Text>
             <Text style={styles.dateText}>{getTodayVietnamese()}</Text>
           </View>
           <View style={styles.avatar}>
-            <Text style={styles.avatarText}>N</Text>
+            <Text style={styles.avatarText}>{getAvatarInitial(userName)}</Text>
           </View>
         </View>
 
-        {/* Thẻ Tổng số dư màu xanh ngọc */}
         <View style={styles.balanceCard}>
           <View style={styles.decorCircle} />
           <Text style={styles.balanceLabel}>Tổng số dư</Text>
@@ -131,7 +153,6 @@ export default function HomeScreen() {
           <Text style={styles.balanceSub}>{transactions.length} giao dịch đã ghi nhận</Text>
         </View>
 
-        {/* 2 Thẻ Thu nhập & Chi tiêu tách đôi */}
         <View style={styles.twoColRow}>
           <View style={styles.miniCard}>
             <Text style={styles.miniLabel}>Thu nhập</Text>
@@ -147,9 +168,11 @@ export default function HomeScreen() {
           </View>
         </View>
 
-        {/* Mục Giao dịch gần đây */}
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Giao dịch gần đây</Text>
+          <View>
+            <Text style={styles.sectionTitle}>Giao dịch gần đây</Text>
+            <Text style={styles.hintSub}>Chạm để sửa • Giữ để xóa</Text>
+          </View>
           {transactions.length > 6 && (
             <TouchableOpacity onPress={() => setShowAll((prev) => !prev)}>
               <Text style={styles.seeAll}>{showAll ? 'Thu gọn' : 'Xem tất cả'}</Text>
@@ -168,6 +191,7 @@ export default function HomeScreen() {
               <TouchableOpacity
                 key={item.id}
                 activeOpacity={0.7}
+                onPress={() => handleEdit(item)}
                 onLongPress={() => handleDelete(item)}
                 style={[
                   styles.txRow,
@@ -269,10 +293,11 @@ const styles = StyleSheet.create({
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-end',
     marginBottom: 10,
   },
   sectionTitle: { fontSize: 16, fontWeight: 'bold', color: COLORS.text },
+  hintSub: { fontSize: 11, color: '#94A3B8', marginTop: 2 },
   seeAll: { fontSize: 13, fontWeight: '600', color: COLORS.primary },
 
   listCard: {

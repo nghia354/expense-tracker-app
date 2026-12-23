@@ -19,6 +19,91 @@ export interface SavingsGoalItem {
   deadline: string | null;
 }
 
+export interface BudgetAlertInfo {
+  level: 'WARNING' | 'EXCEEDED';
+  categoryName: string;
+  limitAmount: number;
+  spentAmount: number;
+  percent: number;
+  message: string;
+}
+
+type DbChangeListener = () => void;
+let dbChangeListener: DbChangeListener | null = null;
+
+export const registerDbChangeListener = (listener: DbChangeListener | null) => {
+  dbChangeListener = listener;
+};
+
+const notifyDbChanged = () => {
+  dbChangeListener?.();
+};
+
+const getLocalTodayDate = () => {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const checkBudgetAlertForCategory = (
+  categoryId: number,
+  monthYear: string
+): BudgetAlertInfo | null => {
+  const budgetRow = db.getFirstSync<{ limit_amount: number }>(
+    `SELECT limit_amount
+     FROM budgets
+     WHERE category_id = ? AND month_year <= ?
+     ORDER BY month_year DESC, id DESC
+     LIMIT 1`,
+    [categoryId, monthYear]
+  );
+
+  const limitAmount = budgetRow?.limit_amount ?? 0;
+  if (limitAmount <= 0) return null;
+
+  const spentRow = db.getFirstSync<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) as total
+     FROM transactions
+     WHERE category_id = ? AND type = 'EXPENSE' AND transaction_date LIKE ?`,
+    [categoryId, `${monthYear}%`]
+  );
+
+  const catRow = db.getFirstSync<{ name: string }>(
+    'SELECT name FROM categories WHERE id = ? LIMIT 1',
+    [categoryId]
+  );
+
+  const spentAmount = spentRow?.total ?? 0;
+  const percent = Math.round((spentAmount / limitAmount) * 100);
+  const categoryName = catRow?.name || 'Danh mục này';
+
+  if (percent >= 100) {
+    return {
+      level: 'EXCEEDED',
+      categoryName,
+      limitAmount,
+      spentAmount,
+      percent,
+      message: `Chi tiêu "${categoryName}" tháng ${monthYear} đã vượt hạn mức (${percent}%: ${Math.round(spentAmount).toLocaleString('vi-VN')}đ / ${Math.round(limitAmount).toLocaleString('vi-VN')}đ).`,
+    };
+  }
+
+  if (percent >= 80) {
+    return {
+      level: 'WARNING',
+      categoryName,
+      limitAmount,
+      spentAmount,
+      percent,
+      message: `Chi tiêu "${categoryName}" tháng ${monthYear} đã chạm ${percent}% hạn mức (${Math.round(spentAmount).toLocaleString('vi-VN')}đ / ${Math.round(limitAmount).toLocaleString('vi-VN')}đ).`,
+    };
+  }
+
+  return null;
+};
+
 export const initDatabase = () => {
   try {
     db.execSync(`
@@ -71,18 +156,85 @@ export const initDatabase = () => {
         ('Di chuyển', 'EXPENSE', 'car'),
         ('Mua sắm', 'EXPENSE', 'cart'),
         ('Hóa đơn', 'EXPENSE', 'receipt'),
+        ('Chi khác', 'EXPENSE', 'ellipsis-horizontal-circle'),
         ('Lương', 'INCOME', 'cash'),
         ('Thưởng', 'INCOME', 'gift');
       `);
+    } else {
+      // Đảm bảo DB cũ cũng luôn có sẵn mục "Chi khác" cho khoản phát sinh ngoài ngân sách
+      const otherCat = db.getFirstSync<{ id: number }>(
+        "SELECT id FROM categories WHERE LOWER(name) = LOWER('Chi khác') AND type = 'EXPENSE' LIMIT 1"
+      );
+      if (!otherCat) {
+        db.runSync(
+          "INSERT INTO categories (name, type, icon, sync_status) VALUES ('Chi khác', 'EXPENSE', 'ellipsis-horizontal-circle', 0)"
+        );
+      }
     }
   } catch (error) {
     console.error('Lỗi khởi tạo SQLite:', error);
   }
 };
 
-// Tự động kế thừa hạn mức gần nhất (<= tháng đang xem), chỉ tính chi tiêu trong tháng đang xem
-export const getMonthlyBudgets = (monthYear: string): BudgetCategoryItem[] => {
-  return db.getAllSync<BudgetCategoryItem>(
+// Lưu giao dịch mới -> kích hoạt tự đồng bộ ngầm -> kiểm tra vượt hạn mức tháng (UC_10)
+export const addTransactionWithBudgetCheck = (
+  categoryId: number,
+  amount: number,
+  type: 'INCOME' | 'EXPENSE',
+  note: string,
+  transactionDate: string
+): BudgetAlertInfo | null => {
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(transactionDate.trim())
+    ? transactionDate.trim()
+    : getLocalTodayDate();
+
+  db.runSync(
+    `INSERT INTO transactions (category_id, amount, type, note, transaction_date, sync_status)
+     VALUES (?, ?, ?, ?, ?, 0)`,
+    [categoryId, amount, type, note.trim(), safeDate]
+  );
+
+  notifyDbChanged();
+
+  if (type !== 'EXPENSE') return null;
+  return checkBudgetAlertForCategory(categoryId, safeDate.slice(0, 7));
+};
+
+// Cập nhật giao dịch đã có -> tự đồng bộ ngầm -> kiểm tra lại hạn mức tháng (UC_10)
+export const updateTransactionWithBudgetCheck = (
+  transactionId: number,
+  categoryId: number,
+  amount: number,
+  type: 'INCOME' | 'EXPENSE',
+  note: string,
+  transactionDate: string
+): BudgetAlertInfo | null => {
+  const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(transactionDate.trim())
+    ? transactionDate.trim()
+    : getLocalTodayDate();
+
+  db.runSync(
+    `UPDATE transactions
+     SET category_id = ?, amount = ?, type = ?, note = ?, transaction_date = ?, updated_at = CURRENT_TIMESTAMP, sync_status = 0
+     WHERE id = ?`,
+    [categoryId, amount, type, note.trim(), safeDate, transactionId]
+  );
+
+  notifyDbChanged();
+
+  if (type !== 'EXPENSE') return null;
+  return checkBudgetAlertForCategory(categoryId, safeDate.slice(0, 7));
+};
+
+// Xóa giao dịch theo ID và tự kích hoạt đồng bộ ngầm
+export const deleteTransactionById = (transactionId: number) => {
+  db.runSync('DELETE FROM transactions WHERE id = ?', [transactionId]);
+  notifyDbChanged();
+};
+
+// Lấy TẤT CẢ danh mục chi tiêu (cả trong ngân sách lẫn phát sinh ngoài ngân sách)
+export const getAllExpenseCategoriesForMonth = (monthYear: string): BudgetCategoryItem[] => {
+  const rows = db.getAllSync<BudgetCategoryItem>(
     `
     SELECT
       c.id as category_id,
@@ -104,17 +256,52 @@ export const getMonthlyBudgets = (monthYear: string): BudgetCategoryItem[] => {
       ), 0) as spent_amount
     FROM categories c
     WHERE c.type = 'EXPENSE'
-      AND COALESCE((
-        SELECT b.limit_amount
-        FROM budgets b
-        WHERE b.category_id = c.id AND b.month_year <= ?
-        ORDER BY b.month_year DESC, b.id DESC
-        LIMIT 1
-      ), 0) > 0
     ORDER BY c.id DESC
     `,
-    [monthYear, `${monthYear}%`, monthYear]
+    [monthYear, `${monthYear}%`]
   );
+
+  // Ưu tiên danh mục có đặt hạn mức lên trước, sau đó đến các mục ngoài ngân sách
+  return rows.sort((a, b) => {
+    const aHasBudget = a.limit_amount > 0 ? 0 : 1;
+    const bHasBudget = b.limit_amount > 0 ? 0 : 1;
+    if (aHasBudget !== bHasBudget) return aHasBudget - bHasBudget;
+    return b.category_id - a.category_id;
+  });
+};
+
+// Lấy các khoản chi phát sinh ngoài ngân sách trong tháng (hữu ích cho tab Ngân sách)
+export const getUnbudgetedExpensesForMonth = (monthYear: string): BudgetCategoryItem[] => {
+  return getAllExpenseCategoriesForMonth(monthYear).filter(
+    (item) => item.limit_amount <= 0 && item.spent_amount > 0
+  );
+};
+
+// Tự động kế thừa hạn mức gần nhất (<= tháng đang xem), chỉ tính chi tiêu trong tháng đang xem
+export const getMonthlyBudgets = (monthYear: string): BudgetCategoryItem[] => {
+  return getAllExpenseCategoriesForMonth(monthYear).filter((item) => item.limit_amount > 0);
+};
+
+// Thêm nhanh danh mục Thu nhập hoặc Chi tiêu (không bắt buộc đặt hạn mức)
+export const quickAddCategory = (
+  name: string,
+  type: 'INCOME' | 'EXPENSE',
+  icon: string = 'pricetag'
+): number => {
+  const trimmed = name.trim();
+  const existing = db.getFirstSync<{ id: number }>(
+    'SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND type = ? LIMIT 1',
+    [trimmed, type]
+  );
+
+  if (existing) return existing.id;
+
+  const inserted = db.runSync(
+    'INSERT INTO categories (name, type, icon, sync_status) VALUES (?, ?, ?, 0)',
+    [trimmed, type, icon]
+  );
+  notifyDbChanged();
+  return inserted.lastInsertRowId;
 };
 
 // Tạo mới hoặc cập nhật hạn mức từ tháng đang chọn trở đi (nhập 0 để tắt từ tháng này)
@@ -123,7 +310,7 @@ export const upsertBudgetLimit = (
   monthYear: string,
   limitAmount: number
 ) => {
-  const safeLimit = limitAmount > 0 ? limitAmount : 0;
+const safeLimit = Math.max(limitAmount, 0);
   const existing = db.getFirstSync<{ id: number }>(
     'SELECT id FROM budgets WHERE category_id = ? AND month_year = ? LIMIT 1',
     [categoryId, monthYear]
@@ -140,6 +327,7 @@ export const upsertBudgetLimit = (
       [categoryId, safeLimit, monthYear]
     );
   }
+  notifyDbChanged();
 };
 
 // Xóa (tắt) hạn mức của 1 danh mục kể từ tháng đang chọn trở đi
@@ -154,27 +342,10 @@ export const addExpenseCategory = (
   monthYear?: string,
   initialLimit: number = 0
 ): number => {
-  const trimmed = name.trim();
-  const existing = db.getFirstSync<{ id: number }>(
-    "SELECT id FROM categories WHERE LOWER(name) = LOWER(?) AND type = 'EXPENSE' LIMIT 1",
-    [trimmed]
-  );
-
-  let categoryId: number;
-  if (existing) {
-    categoryId = existing.id;
-  } else {
-    const inserted = db.runSync(
-      "INSERT INTO categories (name, type, icon, sync_status) VALUES (?, 'EXPENSE', ?, 0)",
-      [trimmed, icon]
-    );
-    categoryId = inserted.lastInsertRowId;
-  }
-
+  const categoryId = quickAddCategory(name, 'EXPENSE', icon);
   if (monthYear && initialLimit > 0) {
     upsertBudgetLimit(categoryId, monthYear, initialLimit);
   }
-
   return categoryId;
 };
 
@@ -195,6 +366,7 @@ export const addSavingsGoal = (
     'INSERT INTO savings_goals (title, target_amount, current_amount, deadline, sync_status) VALUES (?, ?, 0, ?, 0)',
     [title.trim(), targetAmount, deadline.trim() || null]
   );
+  notifyDbChanged();
 };
 
 // Nạp thêm tiền vào mục tiêu tiết kiệm
@@ -203,11 +375,25 @@ export const contributeSavingsGoal = (goalId: number, addAmount: number) => {
     'UPDATE savings_goals SET current_amount = current_amount + ?, sync_status = 0 WHERE id = ?',
     [addAmount, goalId]
   );
+  notifyDbChanged();
 };
 
 // Xóa mục tiêu tiết kiệm
 export const deleteSavingsGoal = (goalId: number) => {
   db.runSync('DELETE FROM savings_goals WHERE id = ?', [goalId]);
+  notifyDbChanged();
+};
+
+// Kiểm tra xem có dữ liệu chưa đồng bộ ở bất kỳ bảng nào không
+export const hasUnsyncedData = (): boolean => {
+  const row = db.getFirstSync<{ total: number }>(`
+    SELECT
+      (SELECT COUNT(*) FROM categories WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM transactions WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM budgets WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM savings_goals WHERE sync_status = 0) as total
+  `);
+  return (row?.total ?? 0) > 0;
 };
 
 // Lấy toàn bộ dữ liệu thật từ SQLite để đồng bộ lên Backend
@@ -249,7 +435,11 @@ export const getRealSyncData = () => {
   `);
 
   const unsyncedRow = db.getFirstSync<{ count: number }>(`
-    SELECT COUNT(*) as count FROM transactions WHERE sync_status = 0
+    SELECT
+      (SELECT COUNT(*) FROM categories WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM transactions WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM budgets WHERE sync_status = 0) +
+      (SELECT COUNT(*) FROM savings_goals WHERE sync_status = 0) as count
   `);
 
   return {
@@ -278,11 +468,11 @@ export const restoreFromCloud = (cloudTransactions: SyncTransaction[]) => {
 
     for (const tx of cloudTransactions) {
       const normalizedType = tx.kind?.toUpperCase() === 'INCOME' ? 'INCOME' : 'EXPENSE';
-      const categoryName = tx.category?.trim() || 'Khác';
+      const categoryName = tx.category?.trim() || 'Chi khác';
 
       let cat = db.getFirstSync<{ id: number }>(
-        'SELECT id FROM categories WHERE name = ? LIMIT 1',
-        [categoryName]
+        'SELECT id FROM categories WHERE name = ? AND type = ? LIMIT 1',
+        [categoryName, normalizedType]
       );
 
       if (!cat) {
@@ -301,7 +491,7 @@ export const restoreFromCloud = (cloudTransactions: SyncTransaction[]) => {
           Number(tx.amount) || 0,
           normalizedType,
           tx.note || '',
-          tx.tx_date || new Date().toISOString().slice(0, 10),
+          tx.tx_date || getLocalTodayDate(),
         ]
       );
     }
