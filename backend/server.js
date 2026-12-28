@@ -1,14 +1,44 @@
+const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const express = require("express");
 const cors = require("cors");
-const crypto = require("node:crypto");
 const db = require("./db");
+
+// Tự đọc biến môi trường từ backend/.env (không cần cài thêm dotenv)
+function loadEnvFile() {
+  const envPath = path.join(__dirname, ".env");
+  if (!fs.existsSync(envPath)) return;
+
+  const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) continue;
+
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    if (!process.env[key]) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadEnvFile();
 
 const app = express();
 app.disable("x-powered-by");
 
 const PORT = process.env.PORT || 4000;
 const ADMIN_TOKEN_SECRET = process.env.ADMIN_TOKEN_SECRET || "expense_tracker_admin_secret_2026";
+const ORDER_TTL_SECONDS = 900; // 15 phút
 
 app.use(
   cors({
@@ -134,7 +164,107 @@ function formatSafeUser(row) {
   };
 }
 
-// Khởi tạo các bảng mở rộng cho UC_13 – UC_17
+// ======================== VIETQR HELPERS ========================
+
+function getVietQrConfig() {
+  return {
+    bankId: (process.env.VIETQR_BANK_ID || "").trim().toUpperCase(),
+    accountNo: (process.env.VIETQR_ACCOUNT_NO || "").trim(),
+    accountName: (process.env.VIETQR_ACCOUNT_NAME || "").trim().toUpperCase(),
+    template: (process.env.VIETQR_TEMPLATE || "compact2").trim(),
+  };
+}
+
+function isVietQrConfigured(cfg) {
+  return Boolean(cfg.bankId && cfg.accountNo && cfg.accountName);
+}
+
+function generateOrderCode() {
+  return Number(`${Math.floor(Date.now() / 1000)}${crypto.randomInt(100, 999)}`);
+}
+
+function buildVietQrImageUrl(cfg, amount, description) {
+  const base =
+    `https://img.vietqr.io/image/` +
+    `${encodeURIComponent(cfg.bankId)}-${encodeURIComponent(cfg.accountNo)}-${encodeURIComponent(cfg.template)}.png`;
+  return (
+    `${base}?amount=${Math.round(amount)}` +
+    `&addInfo=${encodeURIComponent(description)}` +
+    `&accountName=${encodeURIComponent(cfg.accountName)}`
+  );
+}
+
+function formatPaymentOrder(row, durationDays = 30) {
+  return {
+    orderCode: row.order_code,
+    packageId: row.package_id || 0,
+    packageName: row.package_name,
+    durationDays,
+    amount: row.amount,
+    description: row.description || "",
+    status: row.status,
+    qrImageUrl: row.qr_code || "",
+    bankId: row.bin || "",
+    accountNumber: row.account_number || "",
+    accountName: row.account_name || "",
+    transactionId: row.transaction_id || "",
+    createdAt: row.created_at || "",
+    submittedAt: row.submitted_at || "",
+    paidAt: row.paid_at || "",
+    adminNote: row.admin_note || "",
+    expiresInSeconds: ORDER_TTL_SECONDS,
+  };
+}
+
+async function resolveActivePackage(packageId) {
+  if (packageId > 0) {
+    const chosen = await getAsync(
+      "SELECT * FROM premium_packages WHERE id = ? AND is_active = 1",
+      [packageId]
+    );
+    if (chosen) return chosen;
+  }
+  return getAsync(
+    "SELECT * FROM premium_packages WHERE is_active = 1 ORDER BY price ASC LIMIT 1"
+  );
+}
+
+async function approvePaymentOrder(orderCode, adminNote) {
+  const now = new Date().toLocaleString("vi-VN");
+  const txId = `VQR_${orderCode}`;
+
+  const updateRes = await runAsync(
+    `UPDATE payment_orders
+     SET status = 'PAID', transaction_id = ?, paid_at = ?, admin_note = ?
+     WHERE order_code = ? AND status IN ('PENDING', 'WAITING_APPROVAL')`,
+    [txId, now, adminNote, orderCode]
+  );
+
+  const order = await getAsync(
+    "SELECT * FROM payment_orders WHERE order_code = ?",
+    [orderCode]
+  );
+  if (!order) return { found: false, changed: false, order: null };
+
+  if (updateRes.changes > 0) {
+    const userRow = await getAsync("SELECT name FROM users WHERE id = ?", [order.user_id]);
+
+    await runAsync(
+      `INSERT INTO payments (user_id, transaction_id, gateway, amount, status, user_name, created_at)
+       VALUES (?, ?, 'VIETQR', ?, 'SUCCESS', ?, ?)`,
+      [order.user_id, txId, order.amount, userRow?.name || "Người dùng", now]
+    );
+
+    await runAsync("UPDATE users SET is_premium = 1, updated_at = ? WHERE id = ?", [
+      now,
+      order.user_id,
+    ]);
+  }
+
+  return { found: true, changed: updateRes.changes > 0, order };
+}
+
+// Khởi tạo các bảng mở rộng cho UC_13 – UC_17 & VietQR
 async function initExtendedSchema() {
   await runAsync(`
     CREATE TABLE IF NOT EXISTS savings_goals (
@@ -186,11 +316,44 @@ async function initExtendedSchema() {
     )
   `);
 
-  try {
-    await runAsync("ALTER TABLE users ADD COLUMN is_locked INTEGER DEFAULT 0");
-  } catch (err) {
-    if (!String(err.message).toLowerCase().includes("duplicate column")) {
-      console.error("Lỗi nâng cấp cột is_locked:", err.message);
+  await runAsync(`
+    CREATE TABLE IF NOT EXISTS payment_orders (
+      order_code INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL,
+      package_id INTEGER,
+      package_name TEXT NOT NULL,
+      amount REAL NOT NULL,
+      gateway TEXT DEFAULT 'VIETQR',
+      payment_link_id TEXT DEFAULT '',
+      checkout_url TEXT DEFAULT '',
+      qr_code TEXT DEFAULT '',
+      bin TEXT DEFAULT '',
+      account_number TEXT DEFAULT '',
+      account_name TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      status TEXT DEFAULT 'PENDING',
+      transaction_id TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      paid_at TEXT DEFAULT '',
+      submitted_at TEXT DEFAULT '',
+      admin_note TEXT DEFAULT '',
+      FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    )
+  `);
+
+  const migrations = [
+    "ALTER TABLE users ADD COLUMN is_locked INTEGER DEFAULT 0",
+    "ALTER TABLE payment_orders ADD COLUMN submitted_at TEXT DEFAULT ''",
+    "ALTER TABLE payment_orders ADD COLUMN admin_note TEXT DEFAULT ''",
+  ];
+
+  for (const sql of migrations) {
+    try {
+      await runAsync(sql);
+    } catch (err) {
+      if (!String(err.message).toLowerCase().includes("duplicate column")) {
+        console.error("Lỗi nâng cấp schema:", err.message);
+      }
     }
   }
 
@@ -242,6 +405,258 @@ app.get("/api/health", async (req, res) => {
     res.json({ status: "OK", database: "SQLite", port: PORT });
   } catch (err) {
     res.status(500).json({ status: "ERROR", error: err.message });
+  }
+});
+
+// ======================== VIETQR PAYMENT API ========================
+
+// 1. Tạo đơn thanh toán VietQR động (chờ người dùng quét & chuyển khoản)
+app.post("/api/payments/create", async (req, res) => {
+  try {
+    const cfg = getVietQrConfig();
+    if (!isVietQrConfigured(cfg)) {
+      return res.status(503).json({
+        error:
+          "Chưa cấu hình VIETQR_BANK_ID / VIETQR_ACCOUNT_NO / VIETQR_ACCOUNT_NAME trong backend/.env.",
+      });
+    }
+
+    const userId = Number(req.body?.userId);
+    const packageId = Number(req.body?.packageId);
+    if (!userId) {
+      return res.status(400).json({ error: "Thiếu userId." });
+    }
+
+    const userRow = await getAsync("SELECT * FROM users WHERE id = ?", [userId]);
+    if (!userRow) {
+      return res.status(404).json({ error: "Không tìm thấy tài khoản." });
+    }
+    if (userRow.is_locked) {
+      return res.status(403).json({ error: "Tài khoản đang bị khóa." });
+    }
+    if (userRow.is_premium) {
+      return res.status(400).json({ error: "Tài khoản này đã là Premium." });
+    }
+
+    // Nếu đang có đơn đã bấm chuyển khoản và chờ Admin duyệt thì trả về lại tránh chuyển trùng
+    const waitingOrder = await getAsync(
+      `SELECT po.*, pp.duration_days
+       FROM payment_orders po
+       LEFT JOIN premium_packages pp ON pp.id = po.package_id
+       WHERE po.user_id = ? AND po.status = 'WAITING_APPROVAL'
+       ORDER BY po.order_code DESC
+       LIMIT 1`,
+      [userId]
+    );
+    if (waitingOrder) {
+      return res.status(200).json(
+        formatPaymentOrder(waitingOrder, waitingOrder.duration_days || 30)
+      );
+    }
+
+    const pkg = await resolveActivePackage(packageId);
+    if (!pkg) {
+      return res.status(404).json({ error: "Không tìm thấy gói Premium đang mở bán." });
+    }
+
+    const amount = Math.round(Number(pkg.price));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: "Giá gói Premium không hợp lệ." });
+    }
+
+    const orderCode = generateOrderCode();
+    const description = `PREM${String(orderCode).slice(-8)}`;
+    const qrImageUrl = buildVietQrImageUrl(cfg, amount, description);
+    const now = new Date().toLocaleString("vi-VN");
+
+    await runAsync(
+      `INSERT INTO payment_orders (
+        order_code, user_id, package_id, package_name, amount, gateway,
+        payment_link_id, checkout_url, qr_code, bin, account_number, account_name,
+        description, status, transaction_id, created_at, paid_at, submitted_at, admin_note
+      ) VALUES (?, ?, ?, ?, ?, 'VIETQR', '', '', ?, ?, ?, ?, ?, 'PENDING', '', ?, '', '', '')`,
+      [
+        orderCode,
+        userRow.id,
+        pkg.id,
+        pkg.name,
+        amount,
+        qrImageUrl,
+        cfg.bankId,
+        cfg.accountNo,
+        cfg.accountName,
+        description,
+        now,
+      ]
+    );
+
+    const createdRow = await getAsync(
+      "SELECT * FROM payment_orders WHERE order_code = ?",
+      [orderCode]
+    );
+    res.status(201).json(formatPaymentOrder(createdRow, pkg.duration_days));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Lấy đơn VietQR đang chờ gần nhất của user (khôi phục khi user quay lại từ app ngân hàng)
+app.get("/api/payments/latest", async (req, res) => {
+  try {
+    const userId = Number(req.query.userId);
+    if (!userId) {
+      return res.status(400).json({ error: "Thiếu userId." });
+    }
+
+    const row = await getAsync(
+      `SELECT po.*, pp.duration_days
+       FROM payment_orders po
+       LEFT JOIN premium_packages pp ON pp.id = po.package_id
+       WHERE po.user_id = ? AND po.status IN ('PENDING', 'WAITING_APPROVAL')
+       ORDER BY
+         CASE po.status WHEN 'WAITING_APPROVAL' THEN 0 ELSE 1 END,
+         po.order_code DESC
+       LIMIT 1`,
+      [userId]
+    );
+
+    if (!row) {
+      return res.json({ order: null });
+    }
+
+    res.json({ order: formatPaymentOrder(row, row.duration_days || 30) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Người dùng xác nhận đã chuyển khoản -> chuyển đơn sang WAITING_APPROVAL chờ Admin duyệt
+app.post("/api/payments/:orderCode/confirm", async (req, res) => {
+  try {
+    const orderCode = Number(req.params.orderCode);
+    const userId = Number(req.body?.userId) || null;
+    if (!orderCode) {
+      return res.status(400).json({ error: "Mã đơn hàng không hợp lệ." });
+    }
+
+    const existing = await getAsync(
+      `SELECT po.*, pp.duration_days
+       FROM payment_orders po
+       LEFT JOIN premium_packages pp ON pp.id = po.package_id
+       WHERE po.order_code = ?`,
+      [orderCode]
+    );
+    if (!existing) {
+      return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
+    }
+    if (userId && existing.user_id !== userId) {
+      return res.status(403).json({ error: "Không có quyền xác nhận đơn hàng này." });
+    }
+
+    if (existing.status === "PAID" || existing.status === "WAITING_APPROVAL") {
+      return res.json(formatPaymentOrder(existing, existing.duration_days || 30));
+    }
+
+    if (existing.status !== "PENDING") {
+      return res.status(409).json({
+        error: "Đơn hàng này đã bị hủy hoặc từ chối. Vui lòng tạo mã QR mới.",
+      });
+    }
+
+    const now = new Date().toLocaleString("vi-VN");
+    await runAsync(
+      `UPDATE payment_orders
+       SET status = 'WAITING_APPROVAL', submitted_at = ?
+       WHERE order_code = ? AND status = 'PENDING'`,
+      [now, orderCode]
+    );
+
+    const updated = await getAsync(
+      `SELECT po.*, pp.duration_days
+       FROM payment_orders po
+       LEFT JOIN premium_packages pp ON pp.id = po.package_id
+       WHERE po.order_code = ?`,
+      [orderCode]
+    );
+    res.json(formatPaymentOrder(updated, updated.duration_days || 30));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. App polling kiểm tra trạng thái đơn (chờ Admin bấm Duyệt)
+app.get("/api/payments/:orderCode/status", async (req, res) => {
+  try {
+    const orderCode = Number(req.params.orderCode);
+    const userId = Number(req.query.userId) || null;
+    if (!orderCode) {
+      return res.status(400).json({ error: "Mã đơn hàng không hợp lệ." });
+    }
+
+    const existing = await getAsync(
+      "SELECT * FROM payment_orders WHERE order_code = ?",
+      [orderCode]
+    );
+    if (!existing) {
+      return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
+    }
+    if (userId && existing.user_id !== userId) {
+      return res.status(403).json({ error: "Không có quyền xem đơn hàng này." });
+    }
+
+    res.json({
+      orderCode: existing.order_code,
+      status: existing.status,
+      amount: existing.amount,
+      packageName: existing.package_name,
+      transactionId: existing.transaction_id || "",
+      paidAt: existing.paid_at || "",
+      adminNote: existing.admin_note || "",
+      isPremium: existing.status === "PAID",
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5. Người dùng hủy đơn chưa chuyển khoản
+app.post("/api/payments/:orderCode/cancel", async (req, res) => {
+  try {
+    const orderCode = Number(req.params.orderCode);
+    const userId = Number(req.body?.userId) || null;
+    if (!orderCode) {
+      return res.status(400).json({ error: "Mã đơn hàng không hợp lệ." });
+    }
+
+    const existing = await getAsync(
+      "SELECT * FROM payment_orders WHERE order_code = ?",
+      [orderCode]
+    );
+    if (!existing) {
+      return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
+    }
+    if (userId && existing.user_id !== userId) {
+      return res.status(403).json({ error: "Không có quyền hủy đơn hàng này." });
+    }
+    if (existing.status === "PAID") {
+      return res.status(409).json({ error: "Đơn hàng này đã được duyệt thanh toán." });
+    }
+    if (existing.status === "WAITING_APPROVAL") {
+      return res.status(409).json({
+        error: "Đơn hàng đã gửi xác nhận, vui lòng chờ Admin kiểm tra.",
+      });
+    }
+
+    await runAsync(
+      `UPDATE payment_orders
+       SET status = 'CANCELLED'
+       WHERE order_code = ? AND status = 'PENDING'`,
+      [orderCode]
+    );
+
+    res.json({ ok: true, orderCode, status: "CANCELLED" });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -473,9 +888,16 @@ app.get("/api/premium/packages", async (req, res) => {
   }
 });
 
+// Khóa endpoint giả lập cũ để tất cả giao dịch đi qua VietQR + Admin duyệt
 app.post("/api/premium/checkout", async (req, res) => {
+  if (process.env.ALLOW_MOCK_PAYMENT !== "true") {
+    return res.status(403).json({
+      error: "Thanh toán mô phỏng đã tắt. Vui lòng tạo mã VietQR (/api/payments/create).",
+    });
+  }
+
   try {
-    const { userId, user = {}, gateway = "VNPAY", amount = 99000 } = req.body;
+    const { userId, user = {}, gateway = "VIETQR", amount = 99000 } = req.body;
     const targetId = Number(userId || user.id);
     if (!targetId) {
       return res.status(400).json({ error: "Thiếu thông tin tài khoản (userId)." });
@@ -554,7 +976,7 @@ app.get("/api/support", async (req, res) => {
   }
 });
 
-// ======================== ADMIN API (UC_13 – UC_17) ========================
+// ======================== ADMIN API (UC_13 – UC_17 + DUYỆT VIETQR) ========================
 
 app.post("/api/admin/login", async (req, res) => {
   try {
@@ -611,6 +1033,22 @@ app.get("/api/admin/summary", requireAdmin, async (req, res) => {
     const syncLogs = await allAsync("SELECT * FROM sync_logs ORDER BY id DESC LIMIT 20");
     const packages = await allAsync("SELECT * FROM premium_packages ORDER BY id ASC");
     const tickets = await allAsync("SELECT * FROM support_tickets ORDER BY id DESC LIMIT 50");
+    const paymentOrders = await allAsync(`
+      SELECT
+        po.*,
+        u.name AS user_name,
+        u.email AS user_email
+      FROM payment_orders po
+      LEFT JOIN users u ON u.id = po.user_id
+      ORDER BY
+        CASE po.status
+          WHEN 'WAITING_APPROVAL' THEN 0
+          WHEN 'PENDING' THEN 1
+          ELSE 2
+        END,
+        po.order_code DESC
+      LIMIT 50
+    `);
 
     const revRow = await getAsync(
       "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM payments WHERE status = 'SUCCESS'"
@@ -632,6 +1070,9 @@ app.get("/api/admin/summary", requireAdmin, async (req, res) => {
     const totalUsers = users.length;
     const premiumUsers = users.filter((u) => Boolean(u.is_premium)).length;
     const openTickets = tickets.filter((t) => t.status !== "RESOLVED").length;
+    const pendingPaymentOrders = paymentOrders.filter(
+      (o) => o.status === "WAITING_APPROVAL"
+    ).length;
 
     res.json({
       totalUsers,
@@ -642,13 +1083,100 @@ app.get("/api/admin/summary", requireAdmin, async (req, res) => {
       gatewayRevenue: revRow?.total || 0,
       totalPayments: revRow?.count || 0,
       openTickets,
+      pendingPaymentOrders,
       revenueByGateway,
       users,
       recentPayments: payments,
+      paymentOrders,
       syncLogs,
       packages,
       tickets,
     });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Danh sách đơn thanh toán VietQR để Admin đối chiếu
+app.get("/api/admin/payment-orders", requireAdmin, async (req, res) => {
+  try {
+    const orders = await allAsync(`
+      SELECT
+        po.*,
+        u.name AS user_name,
+        u.email AS user_email
+      FROM payment_orders po
+      LEFT JOIN users u ON u.id = po.user_id
+      ORDER BY
+        CASE po.status
+          WHEN 'WAITING_APPROVAL' THEN 0
+          WHEN 'PENDING' THEN 1
+          ELSE 2
+        END,
+        po.order_code DESC
+      LIMIT 100
+    `);
+    res.json({ orders });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin duyệt đơn VietQR -> tự cộng doanh thu & nâng cấp tài khoản lên Premium
+app.patch("/api/admin/payment-orders/:orderCode/approve", requireAdmin, async (req, res) => {
+  try {
+    const orderCode = Number(req.params.orderCode);
+    const adminNote = String(req.body?.adminNote || "Đã đối chiếu biến động số dư").trim();
+    if (!orderCode) {
+      return res.status(400).json({ error: "Mã đơn hàng không hợp lệ." });
+    }
+
+    const result = await approvePaymentOrder(orderCode, adminNote);
+    if (!result.found) {
+      return res.status(404).json({ error: "Không tìm thấy đơn hàng." });
+    }
+
+    if (!result.changed && result.order.status !== "PAID") {
+      return res.status(409).json({
+        error: `Không thể duyệt đơn đang ở trạng thái ${result.order.status}.`,
+      });
+    }
+
+    res.json({
+      message: result.changed
+        ? "Đã duyệt thanh toán và kích hoạt Premium cho người dùng."
+        : "Đơn hàng này đã được duyệt trước đó.",
+      order: result.order,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Admin từ chối đơn VietQR (VD: chưa thấy tiền về / sai số tiền)
+app.patch("/api/admin/payment-orders/:orderCode/reject", requireAdmin, async (req, res) => {
+  try {
+    const orderCode = Number(req.params.orderCode);
+    const adminNote = String(
+      req.body?.adminNote || "Chưa nhận được tiền chuyển khoản khớp mã đơn."
+    ).trim();
+    if (!orderCode) {
+      return res.status(400).json({ error: "Mã đơn hàng không hợp lệ." });
+    }
+
+    const result = await runAsync(
+      `UPDATE payment_orders
+       SET status = 'REJECTED', admin_note = ?
+       WHERE order_code = ? AND status IN ('PENDING', 'WAITING_APPROVAL')`,
+      [adminNote, orderCode]
+    );
+    if (result.changes === 0) {
+      return res.status(409).json({
+        error: "Không thể từ chối (đơn không tồn tại hoặc đã xử lý trước đó).",
+      });
+    }
+
+    res.json({ message: "Đã từ chối đơn hàng." });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -797,7 +1325,15 @@ app.patch("/api/admin/support/:id", requireAdmin, async (req, res) => {
 });
 
 app.listen(PORT, () => {
+  const cfg = getVietQrConfig();
+  const vietQrReady = isVietQrConfigured(cfg);
   console.log(`Backend SQLite đang chạy tại http://localhost:${PORT}`);
   console.log(`Trang Web Admin tại http://localhost:${PORT}/admin`);
-  console.log("Tài khoản Admin mặc định: admin@gmail.com / admin123");
+  console.log(
+    `VietQR: ${
+      vietQrReady
+        ? `Sẵn sàng (${cfg.bankId} - ${cfg.accountNo})`
+        : "Chưa cấu hình trong backend/.env"
+    }`
+  );
 });

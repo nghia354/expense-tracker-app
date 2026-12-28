@@ -13,7 +13,7 @@ const getApiBaseUrl = () => {
     const ip = hostUri.split(':')[0];
     return `http://${ip}:4000/api`;
   }
-return 'http://10.0.2.2:4000/api'; // NOSONAR
+  return 'http://10.0.2.2:4000/api'; // NOSONAR
 };
 
 const API_BASE_URL = getApiBaseUrl();
@@ -71,6 +71,45 @@ export interface PremiumPackageItem {
   duration_days: number;
   description: string;
   is_active: number;
+}
+
+export type VietQrOrderStatus =
+  | 'PENDING'
+  | 'WAITING_APPROVAL'
+  | 'PAID'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'EXPIRED';
+
+export interface VietQrOrderResponse {
+  orderCode: number;
+  packageId: number;
+  packageName: string;
+  durationDays: number;
+  amount: number;
+  description: string;
+  status: VietQrOrderStatus;
+  qrImageUrl: string;
+  bankId: string;
+  accountNumber: string;
+  accountName: string;
+  transactionId: string;
+  createdAt: string;
+  submittedAt: string;
+  paidAt: string;
+  adminNote: string;
+  expiresInSeconds: number;
+}
+
+export interface VietQrStatusResponse {
+  orderCode: number;
+  status: VietQrOrderStatus;
+  amount: number;
+  packageName: string;
+  transactionId: string;
+  paidAt: string;
+  adminNote: string;
+  isPremium: boolean;
 }
 
 export interface SupportTicketItem {
@@ -275,10 +314,97 @@ export async function fetchPremiumPackages(): Promise<PremiumPackageItem[]> {
   return Array.isArray(data?.packages) ? data.packages : [];
 }
 
+// Tạo đơn thanh toán VietQR động
+export async function createVietQrOrder(
+  userId: number,
+  packageId: number
+): Promise<VietQrOrderResponse> {
+  const res = await fetch(`${API_BASE_URL}/payments/create`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId, packageId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Không tạo được mã VietQR.');
+  }
+  return data as VietQrOrderResponse;
+}
+
+// Lấy lại đơn VietQR đang chờ gần nhất của user
+export async function fetchLatestVietQrOrder(
+  userId: number
+): Promise<VietQrOrderResponse | null> {
+  const res = await fetch(
+    `${API_BASE_URL}/payments/latest?userId=${encodeURIComponent(String(userId))}`
+  );
+  if (!res.ok) return null;
+  const data = await res.json().catch(() => ({}));
+  return (data?.order as VietQrOrderResponse | null) ?? null;
+}
+
+// Người dùng bấm "Tôi đã chuyển khoản" -> gửi Admin duyệt
+export async function confirmVietQrTransfer(
+  orderCode: number,
+  userId: number
+): Promise<VietQrOrderResponse> {
+  const res = await fetch(`${API_BASE_URL}/payments/${orderCode}/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Không gửi được xác nhận chuyển khoản.');
+  }
+  return data as VietQrOrderResponse;
+}
+
+// Kiểm tra trạng thái đơn VietQR và tự lưu isPremium khi Admin đã duyệt
+export async function checkVietQrOrderStatus(
+  orderCode: number,
+  userId: number
+): Promise<VietQrStatusResponse> {
+  const res = await fetch(
+    `${API_BASE_URL}/payments/${orderCode}/status?userId=${encodeURIComponent(String(userId))}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Không kiểm tra được trạng thái đơn hàng.');
+  }
+
+  const parsed = data as VietQrStatusResponse;
+  if (parsed.status === 'PAID') {
+    const saved = await getSavedSessionUser();
+    if (saved && saved.id === userId) {
+      await AsyncStorage.setItem(
+        USER_STORAGE_KEY,
+        JSON.stringify({ ...saved, isPremium: true })
+      );
+    }
+  }
+
+  return parsed;
+}
+
+// Hủy đơn hàng VietQR chưa gửi xác nhận
+export async function cancelVietQrOrder(orderCode: number, userId: number): Promise<void> {
+  try {
+    await fetch(`${API_BASE_URL}/payments/${orderCode}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId }),
+    });
+  } catch {
+    // Bỏ qua lỗi mạng khi hủy đơn tạm thời
+  }
+}
+
+// Endpoint mô phỏng cũ (Backend đã khóa mặc định trừ khi bật ALLOW_MOCK_PAYMENT=true)
 export async function checkoutPremium(
   userId: number,
   user: SyncUser,
-  gateway: string = 'VNPAY',
+  gateway: string = 'VIETQR',
   amount: number = 99000
 ) {
   const res = await fetch(`${API_BASE_URL}/premium/checkout`, {

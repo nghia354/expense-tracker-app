@@ -33,6 +33,9 @@
       background: #fff; color: #334155; font-weight: 600; font-size: 14px; cursor: pointer;
     }
     .tab-btn.active { background: #0f766e; color: #fff; border-color: #0f766e; }
+    .tab-btn.tab-has-pending:not(.active) {
+      border-color: #f59e0b; background: #fffbeb; color: #92400e;
+    }
     .badge-locked { background: #fee2e2; color: #991b1b; }
     .badge-active { background: #dcfce7; color: #166534; }
     .badge-open { background: #fef3c7; color: #92400e; }
@@ -45,10 +48,21 @@
       background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0;
       padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
+    .btn-approve {
+      background: #16a34a; color: #fff; border: none;
+      padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .btn-approve:hover { background: #15803d; }
+    .btn-reject {
+      background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca;
+      padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+    }
+    .btn-reject:hover { background: #fee2e2; }
     .btn-logout {
       background: #fee2e2; color: #991b1b; border: none; padding: 8px 14px;
       border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 13px;
     }
+    .two-col > .card { min-width: 0; }
     .gateway-bars { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
     .bar-row { display: flex; flex-direction: column; gap: 6px; }
     .bar-meta { display: flex; justify-content: space-between; font-size: 13px; color: #334155; }
@@ -64,14 +78,43 @@
     .reply-box {
       display: flex; flex-direction: column; gap: 6px; min-width: 220px;
     }
-    .reply-box textarea {
+    .reply-box textarea,
+    .note-input {
       width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px;
-      border: 1px solid #cbd5e1; font-size: 12px; resize: vertical;
+      border: 1px solid #cbd5e1; font-size: 12px;
     }
+    .reply-box textarea { resize: vertical; }
     .reply-actions { display: flex; gap: 6px; align-items: center; }
     .reply-actions select {
       padding: 5px 8px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 12px;
     }
+    .filter-toolbar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    }
+    .filter-select {
+      padding: 8px 10px; border-radius: 8px; border: 1px solid #cbd5e1;
+      font-size: 0.88rem; background: #fff; color: #334155;
+    }
+    .row-waiting td { background: #fffbeb; }
+    .row-waiting:hover td { background: #fef3c7; }
+    .memo-chip {
+      display: inline-block; padding: 2px 8px; border-radius: 6px;
+      background: #f0fdfa; border: 1px solid #99f6e4; color: #0f766e;
+      font-weight: 700; font-size: 12px; font-family: Consolas, monospace;
+    }
+    .wrap-cell { white-space: normal; min-width: 190px; }
+    .meta-sub { font-size: 11.5px; color: #64748b; display: block; margin-top: 2px; }
+    .notice-bar {
+      margin-bottom: 12px; padding: 10px 14px; border-radius: 10px;
+      font-size: 13px; font-weight: 600; background: #dcfce7; color: #166534;
+      border: 1px solid #bbf7d0;
+    }
+    .notice-bar.error {
+      background: #fee2e2; color: #991b1b; border-color: #fecaca;
+    }
+    .w-full { width: 100%; padding: 11px; }
+    .mb-12 { margin-bottom: 12px; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
   </style>
 </head>
 <body>
@@ -103,7 +146,7 @@
         />
       </div>
       <div id="loginError" class="login-error"></div>
-      <button type="submit" class="btn-primary" style="width:100%; padding:11px;">Đăng nhập</button>
+      <button type="submit" class="btn-primary w-full">Đăng nhập</button>
     </form>
   </div>
 
@@ -116,8 +159,8 @@
       </div>
       <div class="header-actions">
         <span id="connectionStatus" class="status-badge">Đang kết nối...</span>
-        <button class="btn-primary" onclick="loadDashboard()">Làm mới</button>
-        <button class="btn-logout" onclick="handleAdminLogout()">Đăng xuất</button>
+        <button type="button" class="btn-primary" onclick="loadDashboard()">Làm mới</button>
+        <button type="button" class="btn-logout" onclick="handleAdminLogout()">Đăng xuất</button>
       </div>
     </header>
 
@@ -141,10 +184,11 @@
     </section>
 
     <nav class="nav-tabs">
-      <button class="tab-btn active" onclick="switchTab('overview', this)">Tổng quan & Doanh thu</button>
-      <button class="tab-btn" onclick="switchTab('users', this)">Tài khoản & Phân quyền</button>
-      <button class="tab-btn" onclick="switchTab('packages', this)">Cấu hình gói Premium</button>
-      <button class="tab-btn" onclick="switchTab('support', this)">Hỗ trợ sự cố (<span id="openTicketsBadge">0</span>)</button>
+      <button type="button" class="tab-btn active" onclick="switchTab('overview', this)">Tổng quan & Doanh thu</button>
+      <button type="button" class="tab-btn" onclick="switchTab('users', this)">Tài khoản & Phân quyền</button>
+      <button type="button" class="tab-btn" onclick="switchTab('packages', this)">Cấu hình gói Premium</button>
+      <button type="button" class="tab-btn" onclick="switchTab('support', this)">Hỗ trợ sự cố (<span id="openTicketsBadge">0</span>)</button>
+      <button type="button" id="paymentsTabBtn" class="tab-btn" onclick="switchTab('payments', this)">Duyệt VietQR (<span id="pendingOrdersBadge">0</span>)</button>
     </nav>
 
     <!-- TAB 1: TỔNG QUAN & DOANH THU (UC_15) -->
@@ -250,7 +294,7 @@
       <section class="card section-gap">
         <div class="card-header">
           <h2 id="pkgFormTitle">Thêm / Cập Nhật Gói Premium (UC_14)</h2>
-          <button id="cancelEditPkgBtn" class="btn-muted hidden" onclick="resetPackageForm()">Hủy sửa</button>
+          <button type="button" id="cancelEditPkgBtn" class="btn-muted hidden" onclick="resetPackageForm()">Hủy sửa</button>
         </div>
         <form onsubmit="handleSavePackage(event)">
           <input type="hidden" id="pkgId" />
@@ -275,7 +319,7 @@
               </select>
             </div>
           </div>
-          <div style="margin-bottom:12px;">
+          <div class="mb-12">
             <label for="pkgDesc" class="pkg-label">Mô tả quyền lợi</label>
             <input id="pkgDesc" class="form-control" placeholder="Mô tả các quyền lợi của gói..." />
           </div>
@@ -333,6 +377,61 @@
         </div>
       </section>
     </div>
+
+    <!-- TAB 5: DUYỆT THANH TOÁN VIETQR -->
+    <div id="tab-payments" class="hidden">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2>Duyệt Thanh Toán Chuyển Khoản VietQR</h2>
+            <p class="subtitle">Đối chiếu nội dung chuyển khoản và biến động số dư trước khi bấm Duyệt để kích hoạt Premium.</p>
+          </div>
+          <div class="filter-toolbar">
+            <select
+              id="paymentStatusFilter"
+              class="filter-select"
+              aria-label="Lọc trạng thái đơn VietQR"
+              onchange="renderPaymentOrders()"
+            >
+              <option value="ALL">Tất cả trạng thái</option>
+              <option value="WAITING_APPROVAL">Chờ duyệt</option>
+              <option value="PENDING">Chờ chuyển khoản</option>
+              <option value="PAID">Đã duyệt</option>
+              <option value="OTHER">Từ chối / Đã hủy</option>
+            </select>
+            <input
+              type="text"
+              id="paymentSearchInput"
+              class="search-input"
+              aria-label="Tìm mã đơn, email hoặc nội dung chuyển khoản"
+              placeholder="Tìm mã đơn, email, PREM..."
+              oninput="renderPaymentOrders()"
+            />
+          </div>
+        </div>
+
+        <div id="paymentActionNotice" class="notice-bar hidden"></div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Mã đơn</th>
+                <th>Người dùng</th>
+                <th>Gói & Số tiền</th>
+                <th>Nội dung CK / Ngân hàng</th>
+                <th>Trạng thái</th>
+                <th>Thời gian</th>
+                <th>Đối chiếu & Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="paymentOrdersTableBody">
+              <tr><td colspan="7" class="empty-state">Chưa có đơn thanh toán VietQR nào.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </div>
 
   <script>
@@ -342,6 +441,8 @@
     let allUsers = [];
     let allPackages = [];
     let allTickets = [];
+    let allPaymentOrders = [];
+    let noticeTimer = null;
 
     const loginOverlay = document.getElementById("loginOverlay");
     const dashboardApp = document.getElementById("dashboardApp");
@@ -363,6 +464,17 @@
       dashboardApp.classList.remove("hidden");
     }
 
+    function showPaymentNotice(text, isError = false) {
+      const el = document.getElementById("paymentActionNotice");
+      el.textContent = text;
+      el.classList.toggle("error", isError);
+      el.classList.remove("hidden");
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => {
+        el.classList.add("hidden");
+      }, 4500);
+    }
+
     function formatVND(num) {
       return Math.round(Number(num) || 0).toLocaleString("vi-VN") + " đ";
     }
@@ -372,7 +484,8 @@
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;")
-        .replaceAll('"', "&quot;");
+        .replaceAll('"', "&quot;")
+        .replaceAll("'", "&#39;");
     }
 
     async function adminFetch(path, options = {}) {
@@ -390,7 +503,7 @@
     }
 
     window.switchTab = function (tabName, btnEl) {
-      ["overview", "users", "packages", "support"].forEach((t) => {
+      ["overview", "users", "packages", "support", "payments"].forEach((t) => {
         document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tabName);
       });
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -437,6 +550,11 @@
         allUsers = data.users || [];
         allPackages = data.packages || [];
         allTickets = data.tickets || [];
+        allPaymentOrders = data.paymentOrders || [];
+
+        const pendingCount =
+          data.pendingPaymentOrders ??
+          allPaymentOrders.filter((o) => o.status === "WAITING_APPROVAL").length;
 
         document.getElementById("totalUsers").textContent = data.totalUsers ?? allUsers.length;
         document.getElementById("premiumUsers").textContent = data.premiumUsers ?? 0;
@@ -444,6 +562,10 @@
         document.getElementById("totalTransactions").textContent =
           `${data.totalTransactions ?? 0} / ${data.totalSavingsGoals ?? 0}`;
         document.getElementById("openTicketsBadge").textContent = data.openTickets ?? 0;
+        document.getElementById("pendingOrdersBadge").textContent = pendingCount;
+        document
+          .getElementById("paymentsTabBtn")
+          .classList.toggle("tab-has-pending", pendingCount > 0);
         document.getElementById("conversionSummary").textContent =
           `Tỷ lệ chuyển đổi Premium: ${data.conversionRate ?? 0}% (${data.totalPayments ?? 0} giao dịch thanh toán)`;
 
@@ -458,6 +580,7 @@
         renderSyncLogs(data.syncLogs || []);
         renderPackages();
         renderTickets();
+        renderPaymentOrders();
       } catch (err) {
         if (err.message === "UNAUTHORIZED") return;
         statusEl.textContent = "Mất kết nối Backend (cổng 4000)";
@@ -531,18 +654,20 @@
               <td>
                 <div class="actions">
                   <button
+                    type="button"
                     class="${isPrem ? "btn-muted" : "btn-warning"}"
                     onclick="togglePremium(${u.id}, ${isPrem ? 0 : 1})"
                   >
                     ${isPrem ? "Hạ Thường" : "Lên Premium"}
                   </button>
                   <button
+                    type="button"
                     class="${isLocked ? "btn-unlock" : "btn-lock"}"
                     onclick="toggleLock(${u.id}, ${isLocked ? 0 : 1})"
                   >
                     ${isLocked ? "Mở khóa" : "Khóa"}
                   </button>
-                  <button class="btn-delete" onclick="deleteUser(${u.id})">Xóa</button>
+                  <button type="button" class="btn-delete" onclick="deleteUser(${u.id})">Xóa</button>
                 </div>
               </td>
             </tr>
@@ -617,8 +742,8 @@
               </td>
               <td>
                 <div class="actions">
-                  <button class="btn-warning" onclick="editPackage(${pkg.id})">Sửa</button>
-                  <button class="btn-delete" onclick="deletePackage(${pkg.id})">Xóa</button>
+                  <button type="button" class="btn-warning" onclick="editPackage(${pkg.id})">Sửa</button>
+                  <button type="button" class="btn-delete" onclick="deletePackage(${pkg.id})">Xóa</button>
                 </div>
               </td>
             </tr>
@@ -651,12 +776,12 @@
             <tr>
               <td>#${t.id}</td>
               <td>
-                <strong>${escapeHtml(t.user_name)}</strong><br />
-                <span style="font-size:12px;color:#64748b;">${escapeHtml(t.user_email)}</span>
+                <strong>${escapeHtml(t.user_name)}</strong>
+                <span class="meta-sub">${escapeHtml(t.user_email)}</span>
               </td>
-              <td>
-                <strong>${escapeHtml(t.subject)}</strong><br />
-                <span style="font-size:12px;color:#475569;">${escapeHtml(t.message)}</span>
+              <td class="wrap-cell">
+                <strong>${escapeHtml(t.subject)}</strong>
+                <span class="meta-sub">${escapeHtml(t.message)}</span>
               </td>
               <td><span class="badge ${statusClass}">${statusLabel}</span></td>
               <td>${escapeHtml(t.created_at)}</td>
@@ -669,7 +794,7 @@
                       <option value="IN_PROGRESS" ${t.status === "IN_PROGRESS" ? "selected" : ""}>Đang xử lý</option>
                       <option value="RESOLVED" ${t.status === "RESOLVED" ? "selected" : ""}>Đã xử lý</option>
                     </select>
-                    <button class="btn-primary" style="padding:5px 10px;font-size:12px;" onclick="replyTicket(${t.id})">Lưu</button>
+                    <button type="button" class="btn-primary btn-sm" onclick="replyTicket(${t.id})">Lưu</button>
                   </div>
                 </div>
               </td>
@@ -678,6 +803,165 @@
         })
         .join("");
     }
+
+    function getOrderStatusMeta(status) {
+      if (status === "WAITING_APPROVAL") {
+        return { label: "Chờ duyệt", cls: "badge-open" };
+      }
+      if (status === "PENDING") {
+        return { label: "Chờ chuyển khoản", cls: "badge-progress" };
+      }
+      if (status === "PAID") {
+        return { label: "Đã duyệt", cls: "badge-active" };
+      }
+      if (status === "REJECTED") {
+        return { label: "Đã từ chối", cls: "badge-locked" };
+      }
+      if (status === "CANCELLED") {
+        return { label: "Đã hủy", cls: "badge-free" };
+      }
+      return { label: status || "Khác", cls: "badge-free" };
+    }
+
+    function renderPaymentOrders() {
+      const tbody = document.getElementById("paymentOrdersTableBody");
+      const statusFilter = document.getElementById("paymentStatusFilter").value;
+      const keyword = document.getElementById("paymentSearchInput").value.trim().toLowerCase();
+
+      const filtered = allPaymentOrders.filter((o) => {
+        const matchesStatus =
+          statusFilter === "ALL" ||
+          (statusFilter === "OTHER"
+            ? ["REJECTED", "CANCELLED", "EXPIRED"].includes(o.status)
+            : o.status === statusFilter);
+        if (!matchesStatus) return false;
+        if (!keyword) return true;
+
+        return (
+          String(o.order_code || "").toLowerCase().includes(keyword) ||
+          String(o.user_name || "").toLowerCase().includes(keyword) ||
+          String(o.user_email || "").toLowerCase().includes(keyword) ||
+          String(o.description || "").toLowerCase().includes(keyword) ||
+          String(o.package_name || "").toLowerCase().includes(keyword)
+        );
+      });
+
+      if (!filtered.length) {
+        tbody.innerHTML =
+          '<tr><td colspan="7" class="empty-state">Không có đơn thanh toán VietQR nào phù hợp.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered
+        .map((o) => {
+          const safeCode = Number(o.order_code);
+          const meta = getOrderStatusMeta(o.status);
+          const canReview = o.status === "WAITING_APPROVAL" || o.status === "PENDING";
+          const rowClass = o.status === "WAITING_APPROVAL" ? "row-waiting" : "";
+
+          const timeLines = [`<span>Tạo: ${escapeHtml(o.created_at || "-")}</span>`];
+          if (o.submitted_at) {
+            timeLines.push(`<span class="meta-sub">Xác nhận CK: ${escapeHtml(o.submitted_at)}</span>`);
+          }
+          if (o.paid_at) {
+            timeLines.push(`<span class="meta-sub">Duyệt lúc: ${escapeHtml(o.paid_at)}</span>`);
+          }
+
+          const actionCell = canReview
+            ? `
+              <div class="reply-box">
+                <input
+                  id="pay-note-${safeCode}"
+                  class="note-input"
+                  type="text"
+                  aria-label="Ghi chú duyệt đơn"
+                  placeholder="Ghi chú (VD: Đã nhận tiền TCB)"
+                  value="${escapeHtml(o.admin_note || "")}"
+                />
+                <div class="actions">
+                  <button type="button" class="btn-approve" onclick="approveOrder(${safeCode})">Duyệt</button>
+                  <button type="button" class="btn-reject" onclick="rejectOrder(${safeCode})">Từ chối</button>
+                </div>
+              </div>
+            `
+            : `
+              <div class="wrap-cell">
+                ${o.transaction_id ? `<strong>${escapeHtml(o.transaction_id)}</strong>` : ""}
+                <span class="meta-sub">${escapeHtml(o.admin_note || "-")}</span>
+              </div>
+            `;
+
+          return `
+            <tr class="${rowClass}">
+              <td><strong>#${safeCode}</strong></td>
+              <td>
+                <strong>${escapeHtml(o.user_name || "Người dùng")}</strong>
+                <span class="meta-sub">${escapeHtml(o.user_email || `User #${o.user_id}`)}</span>
+              </td>
+              <td>
+                <strong>${escapeHtml(o.package_name)}</strong>
+                <span class="meta-sub amount-income">${formatVND(o.amount)}</span>
+              </td>
+              <td>
+                <span class="memo-chip">${escapeHtml(o.description || "-")}</span>
+                <span class="meta-sub">${escapeHtml(o.bin || "")} ${escapeHtml(o.account_number || "")}</span>
+              </td>
+              <td><span class="badge ${meta.cls}">${escapeHtml(meta.label)}</span></td>
+              <td>${timeLines.join("")}</td>
+              <td>${actionCell}</td>
+            </tr>
+          `;
+        })
+        .join("");
+    }
+
+    window.approveOrder = async function (orderCode) {
+      const safeCode = Number(orderCode);
+      const order = allPaymentOrders.find((o) => Number(o.order_code) === safeCode);
+      const noteEl = document.getElementById(`pay-note-${safeCode}`);
+      const adminNote = (noteEl ? noteEl.value.trim() : "") || "Đã đối chiếu biến động số dư";
+
+      const label = order
+        ? `Đơn #${safeCode} — ${order.user_name || "Người dùng"} (${formatVND(order.amount)}, CK: ${order.description})`
+        : `Đơn #${safeCode}`;
+      if (!confirm(`Xác nhận đã nhận đủ tiền và duyệt nâng cấp Premium?\n${label}`)) return;
+
+      try {
+        const res = await adminFetch(`/api/admin/payment-orders/${safeCode}/approve`, {
+          method: "PATCH",
+          body: JSON.stringify({ adminNote }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Duyệt đơn hàng thất bại");
+        showPaymentNotice(data.message || `Đã duyệt đơn #${safeCode}.`);
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") showPaymentNotice(err.message, true);
+      }
+    };
+
+    window.rejectOrder = async function (orderCode) {
+      const safeCode = Number(orderCode);
+      const noteEl = document.getElementById(`pay-note-${safeCode}`);
+      const adminNote =
+        (noteEl ? noteEl.value.trim() : "") ||
+        "Chưa nhận được tiền chuyển khoản khớp mã đơn.";
+
+      if (!confirm(`Từ chối đơn VietQR #${safeCode}?\nLý do: ${adminNote}`)) return;
+
+      try {
+        const res = await adminFetch(`/api/admin/payment-orders/${safeCode}/reject`, {
+          method: "PATCH",
+          body: JSON.stringify({ adminNote }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Từ chối đơn hàng thất bại");
+        showPaymentNotice(data.message || `Đã từ chối đơn #${safeCode}.`);
+        await loadDashboard();
+      } catch (err) {
+        if (err.message !== "UNAUTHORIZED") showPaymentNotice(err.message, true);
+      }
+    };
 
     window.togglePremium = async function (userId, nextValue) {
       try {
